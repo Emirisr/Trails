@@ -22,7 +22,12 @@
 
 # misc
 .DS_Store
+Thumbs.db
 *.pem
+*.key
+*.cert
+.idea/
+.vscode/
 
 # debug
 npm-debug.log*
@@ -30,8 +35,10 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
-.env*
+# env files (keep .env.example tracked, ignore all real secret env files)
+.env
+.env.*
+!.env.example
 
 # vercel
 .vercel
@@ -39,3 +46,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# generated maplibre worker (recreated by postinstall / predev / prebuild)
+/public/maplibre-gl-worker.mjs

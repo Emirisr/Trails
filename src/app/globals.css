@@ -1,26 +1,155 @@
 @import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --bg: #fafafa;
+  --surface: #ffffff;
+  --surface-muted: #f4f4f5;
+  --surface-hover: #f8f8f9;
+  --surface-glass: rgba(255, 255, 255, 0.86);
+  --border: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --text-primary: #111113;
+  --text-secondary: #52525b;
+  --text-tertiary: #71717a;
+  --accent: #111113;
+  --accent-fg: #ffffff;
+  --ring: rgba(17, 17, 19, 0.14);
+}
+
+html.dark {
+  --bg: #0f1115;
+  --surface: #16181d;
+  --surface-muted: #1e2128;
+  --surface-hover: #1b1e24;
+  --surface-glass: rgba(22, 24, 29, 0.86);
+  --border: #27272a;
+  --border-strong: #3f3f46;
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-tertiary: #71717a;
+  --accent: #f4f4f5;
+  --accent-fg: #0f1115;
+  --ring: rgba(244, 244, 245, 0.16);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+  --font-brand: var(--font-brand), var(--font-inter), -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+* {
+  box-sizing: border-box;
 }
 
+html,
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Subtle minimalist scrollbars */
+.trails-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.trails-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.trails-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.trails-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Apple Maps / Editorial MapLibre overrides */
+.maplibregl-map {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.maplibregl-canvas-container,
+.maplibregl-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  outline: none;
+}
+
+.maplibregl-ctrl-attrib {
+  background: var(--surface-glass) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  border-radius: 8px !important;
+  margin: 0 12px 12px 0 !important;
+  padding: 2px 8px !important;
+  font-size: 10px !important;
+  color: var(--text-tertiary) !important;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: var(--text-secondary) !important;
+}
+
+.maplibregl-ctrl-attrib-button {
+  display: none !important;
+}
+
+.trails-popup .maplibregl-popup-content {
+  background: var(--surface) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 14px !important;
+  padding: 12px 14px !important;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08) !important;
+  max-width: 280px !important;
+  font-family: var(--font-inter), -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+html.dark .trails-popup .maplibregl-popup-content {
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.36) !important;
+}
+
+.trails-popup .maplibregl-popup-tip {
+  border-top-color: var(--surface) !important;
+  border-bottom-color: var(--surface) !important;
+  border-left-color: var(--surface) !important;
+  border-right-color: var(--surface) !important;
+}
+
+.trails-popup .maplibregl-popup-close-button {
+  color: var(--text-tertiary) !important;
+  font-size: 16px;
+  padding: 4px 8px;
+  right: 4px;
+  top: 4px;
+}
+
+.trails-popup .maplibregl-popup-close-button:hover {
+  background: transparent !important;
+  color: var(--text-primary) !important;
 }
