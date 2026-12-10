@@ -1,6 +1,6 @@
 {
   "name": "trails",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-key multimodal city and end-to-end road-trip route planner built with Next.js, TypeScript, and MapLibre GL.",
   "license": "MIT",
   "private": true,

@@ -232,7 +232,7 @@ export function TrailsApp() {
 
       const controller = new AbortController();
       activeAbortRef.current = controller;
-      const safetyTimer = window.setTimeout(() => controller.abort(), 35_000);
+      const safetyTimer = window.setTimeout(() => controller.abort(), 55_000);
 
       setLoading(true);
       setError(null);

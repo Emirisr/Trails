@@ -192,11 +192,23 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const cityCenter = { latitude: cityGeo.latitude, longitude: cityGeo.longitude };
+  const curatedBase =
+    preset === "amsterdam"
+      ? getCuratedAmsterdam(locale)
+      : preset === "istanbul"
+      ? getCuratedIstanbul(locale)
+      : null;
+
+  // Use the historic tourist center when curated (e.g. Sultanahmet/Galata for Istanbul instead of Aksaray/Yenikapı!)
+  const cityCenter = curatedBase?.center ?? {
+    latitude: cityGeo.latitude,
+    longitude: cityGeo.longitude,
+  };
+  const localizedCityName = curatedBase?.title ?? cityGeo.name;
 
   // Ultra-fast OpenFreeMap vector-tile + regional Wikipedia discovery (< 900ms!)
   const { places: livePlaces, transitHubs } = await discoverCityWithTransit({
-    cityName: cityGeo.name,
+    cityName: localizedCityName,
     center: cityCenter,
     locale,
   });
@@ -223,13 +235,6 @@ export async function POST(request: NextRequest) {
       providerNote = llmResult.provider;
     }
   }
-
-  const curatedBase =
-    preset === "amsterdam"
-      ? getCuratedAmsterdam(locale)
-      : preset === "istanbul"
-      ? getCuratedIstanbul(locale)
-      : null;
 
   const mergedPlaces = deduplicatePlaces(
     [...llmPlaces, ...(curatedBase?.places ?? []), ...livePlaces],

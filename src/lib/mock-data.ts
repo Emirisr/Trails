@@ -9,13 +9,14 @@ import { computeBbox, pointToRouteMetrics } from "./geo";
 
 interface LocalizedPlaceSeed {
   id: string;
-  name: string;
+  name: string | Record<Locale, string>;
   category: CategoryId;
   address: string;
   city: string;
   country: string;
   latitude: number;
   longitude: number;
+  notabilityScore?: number;
   editorialNote: Record<Locale, string>;
   tip: Record<Locale, string>;
 }
@@ -335,7 +336,7 @@ const EDIRNE_OSLO_FALLBACK_COORDS: [number, number][] = [
 const EDIRNE_OSLO_SEEDS: LocalizedPlaceSeed[] = [
   {
     id: "eo-selimiye",
-    name: "Selimiye Camii",
+    name: { tr: "Selimiye Camii", en: "Selimiye Mosque" },
     category: "must_see",
     address: "Meydan Mah., Mimar Sinan Cd., 22020 Edirne",
     city: "Edirne",
@@ -353,7 +354,7 @@ const EDIRNE_OSLO_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "eo-kapana-plovdiv",
-    name: "Kapana Creative District",
+    name: { tr: "Kapana Sanat Mahallesi", en: "Kapana Creative District" },
     category: "shopping",
     address: "ul. Hristo Dyukmedzhiev, 4000 Plovdiv",
     city: "Plovdiv",
@@ -389,7 +390,7 @@ const EDIRNE_OSLO_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "eo-belgrade-kalemegdan",
-    name: "Kalemegdan Fortress",
+    name: { tr: "Kalemegdan Kalesi", en: "Kalemegdan Fortress" },
     category: "viewpoint",
     address: "Kalemegdan bb, 11000 Belgrade",
     city: "Belgrade",
@@ -425,7 +426,7 @@ const EDIRNE_OSLO_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "eo-budapest-fishermans",
-    name: "Halászbástya (Fisherman's Bastion)",
+    name: { tr: "Balıkçı Tabyası (Halászbástya)", en: "Fisherman's Bastion (Halászbástya)" },
     category: "viewpoint",
     address: "Szentháromság tér, 1014 Budapest",
     city: "Budapest",
@@ -443,7 +444,7 @@ const EDIRNE_OSLO_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "eo-vienna-kunsthistorisches",
-    name: "Kunsthistorisches Museum",
+    name: { tr: "Viyana Sanat Tarihi Müzesi", en: "Kunsthistorisches Museum" },
     category: "museum",
     address: "Maria-Theresien-Platz, 1010 Vienna",
     city: "Vienna",
@@ -479,7 +480,7 @@ const EDIRNE_OSLO_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "eo-prague-letna",
-    name: "Letná Park & Hanavský Pavilion",
+    name: { tr: "Letná Parkı ve Seyir Terası", en: "Letná Park & Hanavský Pavilion" },
     category: "viewpoint",
     address: "Letenské sady, 170 00 Prague",
     city: "Prague",
@@ -623,7 +624,7 @@ const EDIRNE_OSLO_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "eo-oslo-opera",
-    name: "Oslo Opera House",
+    name: { tr: "Oslo Opera Binası", en: "Oslo Opera House" },
     category: "must_see",
     address: "Kirsten Flagstads plass 1, 0150 Oslo",
     city: "Oslo",
@@ -661,6 +662,272 @@ const EDIRNE_OSLO_SEEDS: LocalizedPlaceSeed[] = [
 
 const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
   {
+    id: "ist-hagia-sophia",
+    name: { tr: "Ayasofya-i Kebir Cami-i Şerifi", en: "Hagia Sophia" },
+    category: "must_see",
+    address: "Sultan Ahmet, Ayasofya Meydanı No:1, 34122 Fatih, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0086,
+    longitude: 28.9802,
+    notabilityScore: 62,
+    editorialNote: {
+      tr: "537 yılında inşa edilen devasa kubbesiyle Bizans ve Osmanlı mimarisinin bin beş yüz yıllık ortak başyapıtı.",
+      en: "Completed in 537 AD, this monumental domed sanctuary stands at the crossroads of Byzantine and Ottoman architectural history.",
+    },
+    tip: {
+      tr: "Sabah açılış saatinde gelerek üst galeri katındaki altın mozaikleri sakin atmosferde incele.",
+      en: "Arrive right at opening to explore the upper gallery mosaics before peak midday crowds.",
+    },
+  },
+  {
+    id: "ist-topkapi",
+    name: { tr: "Topkapı Sarayı", en: "Topkapi Palace" },
+    category: "museum",
+    address: "Cankurtaran, 34122 Fatih, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0115,
+    longitude: 28.9834,
+    notabilityScore: 61,
+    editorialNote: {
+      tr: "Dört yüzyıl boyunca Osmanlı İmparatorluğu'nun yönetim merkezi olmuş, dört avlulu saray kompleksi, Harem ve Hazine koleksiyonu.",
+      en: "The sprawling four-courtyard imperial palace of the Ottoman sultans, housing the Harem, Treasury, and Bosphorus-facing pavilions.",
+    },
+    tip: {
+      tr: "Harem bölümünü mutlaka ekle ve dördüncü avludaki Bağdat Köşkü terasından Haliç ile Boğaz birleşimini izle.",
+      en: "Include the Harem ticket and linger on the Fourth Courtyard terrace overlooking the Golden Horn and Bosphorus.",
+    },
+  },
+  {
+    id: "ist-blue-mosque",
+    name: { tr: "Sultanahmet Camii", en: "Blue Mosque" },
+    category: "must_see",
+    address: "Binbirdirek, At Meydanı Cd. No:10, 34122 Fatih, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0054,
+    longitude: 28.9768,
+    notabilityScore: 60,
+    editorialNote: {
+      tr: "Altı minaresi ve iç mekanını süsleyen 20 bini aşkın mavi İznik çinisiyle İstanbul silüetinin simge yapısı.",
+      en: "An early 17th-century Ottoman landmark famed for its six slender minarets and over 20,000 handmade blue Iznik tiles.",
+    },
+    tip: {
+      tr: "Namaz vakitleri dışındaki ziyaret saatlerini gözetip geniş dış avlusundan altı minareli silüeti fotoğrafla.",
+      en: "Visit outside prayer times and pause in the spacious marble courtyard to frame the cascading domes.",
+    },
+  },
+  {
+    id: "ist-basilica-cistern",
+    name: { tr: "Yerebatan Sarnıcı", en: "Basilica Cistern" },
+    category: "must_see",
+    address: "Alemdar, Yerebatan Cd. 1/3, 34110 Fatih, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0084,
+    longitude: 28.9779,
+    notabilityScore: 59,
+    editorialNote: {
+      tr: "336 mermer sütunu ve Medusa başlarıyla 6. yüzyıldan kalma büyüleyici yeraltı Bizans su sarnıcı.",
+      en: "An atmospheric 6th-century subterranean Byzantine water reservoir supported by 336 ancient marble columns.",
+    },
+    tip: {
+      tr: "Sarnıcın kuzeybatı ucundaki ters ve yan yerleştirilmiş iki antik Medusa sütun kaidesini kaçırma.",
+      en: "Follow the elevated walkway to the far northwest corner to see the two carved Medusa column bases.",
+    },
+  },
+  {
+    id: "ist-grand-bazaar",
+    name: { tr: "Kapalıçarşı", en: "Grand Bazaar" },
+    category: "shopping",
+    address: "Beyazıt, Kalpakçılar Cd., 34126 Fatih, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0107,
+    longitude: 28.9681,
+    notabilityScore: 59,
+    editorialNote: {
+      tr: "1461'de temelleri atılan, 60'tan fazla tonozlu sokağı ve tarihi hanlarıyla dünyanın en eski kapalı çarşılarından biri.",
+      en: "Founded in 1461, one of the world's oldest covered markets with over 60 vaulted alleys, jewelers, and historic khans.",
+    },
+    tip: {
+      tr: "Ana caddeden yan koridorlara sapıp Cevahir Bedesteni ve Zincirli Han avlusunu gör.",
+      en: "Step off the main Kalpakçılar axis into the quiet inner courtyards of Zincirli Han and Cevahir Bedesten.",
+    },
+  },
+  {
+    id: "ist-spice-bazaar",
+    name: { tr: "Mısır Çarşısı", en: "Spice Bazaar" },
+    category: "shopping",
+    address: "Rüstem Paşa, Erzak Ambarı Sk. No:92, 34116 Fatih, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0165,
+    longitude: 28.9705,
+    notabilityScore: 58,
+    editorialNote: {
+      tr: "1664'ten bu yana baharat, bitki çayı, lokum ve kurutulmuş Anadolu ürünleriyle Eminönü'nün kalbinde yaşayan L planlı tarihi çarşı.",
+      en: "Eminönü's aromatic 17th-century L-shaped market hall brimming with saffron, Turkish delight, teas, and Anatolian spices.",
+    },
+    tip: {
+      tr: "Çarşı çıkışında hemen bitişikteki Rüstem Paşa Camii'nin İznik çinili iç mekanına uğra.",
+      en: "Pair your visit with the neighboring Rüstem Paşa Mosque, celebrated for its dense floral Iznik tilework.",
+    },
+  },
+  {
+    id: "ist-galata-tower",
+    name: { tr: "Galata Kulesi", en: "Galata Tower" },
+    category: "viewpoint",
+    address: "Bereketzade, Galata Kulesi Sk., 34421 Beyoğlu, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0256,
+    longitude: 28.9741,
+    notabilityScore: 60,
+    editorialNote: {
+      tr: "1348 yılında Cenevizliler tarafından inşa edilen silindirik taş kule, Tarihi Yarımada ve Boğaz'a 360 derecelik kesintisiz manzara sunar.",
+      en: "Built by the Genoese in 1348, this medieval stone watchtower delivers a sweeping 360-degree panorama over the Golden Horn and Bosphorus.",
+    },
+    tip: {
+      tr: "Gün batımı ışığı için geç öğleden sonra çık; inişte Büyük Hendek ve Galip Dede sokaklarına yürüyerek devam et.",
+      en: "Climb in late afternoon for golden light across the minarets of the Historic Peninsula.",
+    },
+  },
+  {
+    id: "ist-archaeology-museums",
+    name: { tr: "İstanbul Arkeoloji Müzeleri", en: "Istanbul Archaeology Museums" },
+    category: "museum",
+    address: "Cankurtaran, Osman Hamdi Bey Yokuşu, 34122 Fatih, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0117,
+    longitude: 28.9813,
+    notabilityScore: 57,
+    editorialNote: {
+      tr: "İskender Lahdi, Kadeş Antlaşması tableti ve Çinili Köşk'ü barındıran, Türkiye'nin ilk ve en kapsamlı arkeoloji müze kompleksi.",
+      en: "Three landmark museum buildings holding the Alexander Sarcophagus, the Treaty of Kadesh tablet, and the 1472 Tiled Kiosk.",
+    },
+    tip: {
+      tr: "Topkapı Sarayı'nın ilk avlusundan aşağı yürüyerek tek seferde kolayca gezilebilir.",
+      en: "Easily paired with Topkapi Palace—step directly downhill from the First Courtyard.",
+    },
+  },
+  {
+    id: "ist-dolmabahce",
+    name: { tr: "Dolmabahçe Sarayı", en: "Dolmabahçe Palace" },
+    category: "museum",
+    address: "Vişnezade, Dolmabahçe Cd., 34357 Beşiktaş, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0391,
+    longitude: 29.0005,
+    notabilityScore: 58,
+    editorialNote: {
+      tr: "19. yüzyılda Boğaz kıyısına kurulan, 4.5 tonluk kristal avizesi ve Atatürk'ün son günlerini geçirdiği odasıyla simgesel saray.",
+      en: "A grand 19th-century Bosphorus waterfront palace combining Baroque elegance with Ottoman imperial ceremony.",
+    },
+    tip: {
+      tr: "Pazartesi kapalıdır; deniz kenarındaki mermer kapı ve Muayede Salonu gezinin en çarpıcı noktalarıdır.",
+      en: "Closed Mondays; allow 90 minutes for the Ceremonial Hall and waterfront gardens.",
+    },
+  },
+  {
+    id: "ist-gulhane",
+    name: { tr: "Gülhane Parkı", en: "Gülhane Park" },
+    category: "viewpoint",
+    address: "Cankurtaran, Kennedy Cd., 34122 Fatih, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0133,
+    longitude: 28.9812,
+    notabilityScore: 55,
+    editorialNote: {
+      tr: "Topkapı Sarayı'nın eski dış bahçesi olan asırlık çınarlı tarihi park, Sarayburnu ucunda Boğaz ve Marmara'ya açılır.",
+      en: "The historic outer garden of Topkapi Palace, shaded by centuries-old plane trees leading out toward Sarayburnu.",
+    },
+    tip: {
+      tr: "Ana yürüyüş yolunun sonundaki Sarayburnu terasından Boğaz girişini ve Kız Kulesi hattını izle.",
+      en: "Walk to the northern Setüstü terrace at the park's tip for crisp views over the Bosphorus mouth.",
+    },
+  },
+  {
+    id: "ist-pera-museum",
+    name: { tr: "Pera Müzesi", en: "Pera Museum" },
+    category: "museum",
+    address: "Asmalı Mescit, Meşrutiyet Cd. No:65, 34430 Beyoğlu, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0318,
+    longitude: 28.975,
+    notabilityScore: 56,
+    editorialNote: {
+      tr: "Osman Hamdi Bey'in 'Kaplumbağa Terbiyecisi' tablosuna ve seçkin Oryantalist resim koleksiyonuna ev sahipliği yapan Beyoğlu sanat müzesi.",
+      en: "An intimate Beyoğlu art museum renowned for Osman Hamdi Bey's 'The Tortoise Trainer' and Ottoman-era paintings.",
+    },
+    tip: {
+      tr: "İkinci kattaki Kesişen Dünyalar salonunu gezdikten sonra İstiklal Caddesi'ne 2 dakikada çıkabilirsin.",
+      en: "Head straight to the second-floor Orientalist Painting collection before strolling onto İstiklal Avenue.",
+    },
+  },
+  {
+    id: "ist-sultanahmet-koftecisi",
+    name: { tr: "Tarihî Sultanahmet Köftecisi", en: "Tarihî Sultanahmet Köftecisi (1920)" },
+    category: "eat",
+    address: "Alemdar, Divan Yolu Cd. No:12, 34110 Fatih, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0083,
+    longitude: 28.976,
+    notabilityScore: 56,
+    editorialNote: {
+      tr: "1920'den beri aynı sade menüyle ızgara köfte, piyaz ve irmik helvası sunan Tarihi Yarımada'nın en bilinen klasik lokantası.",
+      en: "Operating since 1920 on Divan Yolu, Istanbul's iconic institution for grilled meatballs, white-bean piyaz, and semolina halva.",
+    },
+    tip: {
+      tr: "Köfte yanına acı biber sosu, piyaz ve tatlı olarak irmik helvası sipariş et.",
+      en: "Pair the classic grilled köfte with piyaz salad and finish with warm semolina halva.",
+    },
+  },
+  {
+    id: "ist-haci-abdullah",
+    name: { tr: "Hacı Abdullah Lokantası", en: "Hacı Abdullah Lokantası (1888)" },
+    category: "eat",
+    address: "Hüseyinağa, Atıf Yılmaz Cd. No:9/A, 34435 Beyoğlu, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0355,
+    longitude: 28.9794,
+    notabilityScore: 55,
+    editorialNote: {
+      tr: "1888'den beri Osmanlı-Türk saray ve esnaf mutfağının zeytinyağlılarını, kuzu tandırını ve kompostolarını yaşatan Beyoğlu klasiği.",
+      en: "A heritage 1888 Beyoğlu dining room celebrated for classic Ottoman stews, olive-oil dishes, and house-made fruit compotes.",
+    },
+    tip: {
+      tr: "Girişteki cam vitrinden günlük zeytinyağlıları ve mevsim kompostosunu seçerek masanı kur.",
+      en: "Choose seasonal olive-oil starters and slow-cooked lamb dishes directly from the front display counter.",
+    },
+  },
+  {
+    id: "ist-hafiz-mustafa",
+    name: { tr: "Hafız Mustafa 1864 (Sirkeci)", en: "Hafız Mustafa 1864 (Sirkeci)" },
+    category: "drink",
+    address: "Hobyar, Hamidiye Cd. No:84, 34112 Fatih, İstanbul",
+    city: "İstanbul",
+    country: "Turkey",
+    latitude: 41.0148,
+    longitude: 28.9748,
+    notabilityScore: 55,
+    editorialNote: {
+      tr: "1864'ten bu yana Türk kahvesi, sütlü tatlılar, künefe ve el yapımı lokumlarıyla tanınan tarihi Sirkeci tatlıcısı.",
+      en: "A storied 1864 Sirkeci confectionery and tea house famed for Turkish coffee, sütlaç, künefe, and artisanal lokum.",
+    },
+    tip: {
+      tr: "Eminönü-Sultanahmet yürüyüşü arasında kumda Türk kahvesi ve fıstıklı baklava veya kazandibi molası ver.",
+      en: "Stop in for sand-brewed Turkish coffee alongside warm künefe or baked rice pudding.",
+    },
+  },
+  {
     id: "ist-salt-galata",
     name: "SALT Galata",
     category: "museum",
@@ -669,6 +936,7 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
     country: "Turkey",
     latitude: 41.0239,
     longitude: 28.9735,
+    notabilityScore: 55,
     editorialNote: {
       tr: "Alexandre Vallaury tasarımı 1892 Osmanlı Bankası binasında çağdaş sergiler, tasarım kütüphanesi ve Osmanlı Bankası Müzesi.",
       en: "A monumental 1892 Ottoman Bank building housing contemporary exhibitions, an architecture library, and archive vaults.",
@@ -680,13 +948,14 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "ist-kilicalipasa",
-    name: "Kılıç Ali Paşa Külliyesi",
+    name: { tr: "Kılıç Ali Paşa Külliyesi", en: "Kılıç Ali Paşa Complex" },
     category: "must_see",
     address: "Kemankeş Karamustafapaşa, 34425 Beyoğlu, İstanbul",
     city: "İstanbul",
     country: "Turkey",
     latitude: 41.0265,
     longitude: 28.9808,
+    notabilityScore: 53,
     editorialNote: {
       tr: "Mimar Sinan'ın Tophane kıyısında Ayasofya planından ilhamla kurguladığı zarif 16. yüzyıl cami ve hamam kompleksi.",
       en: "A luminous 16th-century Mimar Sinan complex in Tophane echoing Hagia Sophia's proportions on an intimate scale.",
@@ -705,6 +974,7 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
     country: "Turkey",
     latitude: 41.0165,
     longitude: 28.9707,
+    notabilityScore: 56,
     editorialNote: {
       tr: "Mısır Çarşısı'nın üst katında turkuaz çinilerle kaplı duvarlar arasında 1901'den beri yaşayan klasik İstanbul lokantası.",
       en: "A storied 1901 turquoise-tiled dining room hidden directly above the Spice Bazaar entrance.",
@@ -723,6 +993,7 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
     country: "Turkey",
     latitude: 40.9891,
     longitude: 29.0263,
+    notabilityScore: 55,
     editorialNote: {
       tr: "Anadolu'nun unutulmaya yüz tutmuş yöresel tencere yemeklerini ve mevsimlik reçetelerini araştırıp sunan Kadıköy klasiği.",
       en: "Kadıköy's culinary archive reviving forgotten regional Anatolian stews, stuffed vegetables, and wild-herb dishes.",
@@ -741,6 +1012,7 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
     country: "Turkey",
     latitude: 41.0314,
     longitude: 28.9818,
+    notabilityScore: 52,
     editorialNote: {
       tr: "İstanbul'da nitelikli kahve kültürünü başlatan öncü kavurucunun Cihangir yokuşundaki sade ve özenli kahve barı.",
       en: "One of Istanbul's founding specialty coffee roasters serving dialed-in filter brews on a leafy Cihangir corner.",
@@ -752,13 +1024,14 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "ist-nack-moda",
-    name: "Moda Sahil & İskele",
+    name: { tr: "Moda Sahil ve İskele", en: "Moda Waterfront & Pier" },
     category: "viewpoint",
     address: "Caferağa, Moda Cd., 34710 Kadıköy, İstanbul",
     city: "İstanbul",
     country: "Turkey",
     latitude: 40.9791,
     longitude: 29.0252,
+    notabilityScore: 54,
     editorialNote: {
       tr: "Tarihi Yarımada silüetini ve Marmara'daki Adalar hattını karşı kıyıdan sakin bir yürüyüşle izleme noktası.",
       en: "A breezy Asian-side promenade framing the Historic Peninsula skyline and Princes' Islands across the Marmara.",
@@ -770,13 +1043,14 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "ist-istanbul-modern",
-    name: "İstanbul Modern",
+    name: { tr: "İstanbul Modern", en: "Istanbul Modern" },
     category: "museum",
     address: "Kılıçali Paşa, Tophane İskele Cd. No:1, 34433 Beyoğlu",
     city: "İstanbul",
     country: "Turkey",
     latitude: 41.0261,
     longitude: 28.9831,
+    notabilityScore: 57,
     editorialNote: {
       tr: "Renzo Piano imzalı Boğaz kıyısı müze binası; Türkiye'nin modern ve çağdaş sanat koleksiyonunu su yansımalarıyla buluşturur.",
       en: "Renzo Piano's luminous Bosphorus waterfront museum presenting modern and contemporary art from Turkey and beyond.",
@@ -788,13 +1062,14 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "ist-cukurcuma",
-    name: "Çukurcuma Antika Sokakları",
+    name: { tr: "Çukurcuma Antika Sokakları", en: "Çukurcuma Antique Streets" },
     category: "shopping",
     address: "Çukurcuma Cd., 34425 Beyoğlu, İstanbul",
     city: "İstanbul",
     country: "Turkey",
     latitude: 41.0318,
     longitude: 28.9806,
+    notabilityScore: 52,
     editorialNote: {
       tr: "19. yüzyıl apartmanlarının zemin katlarına sıralanmış antikacılar, dönem mobilyaları ve bağımsız tasarım dükkanları.",
       en: "Steep cobblestone lanes lined with antique dealers, mid-century furniture ateliers, and vintage print shops.",
@@ -813,6 +1088,7 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
     country: "Turkey",
     latitude: 41.0241,
     longitude: 28.9772,
+    notabilityScore: 57,
     editorialNote: {
       tr: "Tek şube geleneğini koruyan, incecik açılmış hamuruyla İstanbul'un referans baklava atölyesi.",
       en: "A single-location heritage pastry house setting the benchmark for crisp, pistachio-filled baklava since 1949.",
@@ -824,16 +1100,17 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "ist-suleymaniye-terrace",
-    name: "Süleymaniye Avlusu",
+    name: { tr: "Süleymaniye Camii ve Avlusu", en: "Süleymaniye Mosque & Terrace" },
     category: "viewpoint",
     address: "Prof. Sıddık Sami Onar Cd. No:1, 34116 Fatih, İstanbul",
     city: "İstanbul",
     country: "Turkey",
     latitude: 41.0161,
     longitude: 28.9641,
+    notabilityScore: 59,
     editorialNote: {
-      tr: "Üçüncü tepeden Haliç'e, Galata Kulesi'ne ve Boğaz girişine bakan şehrin en vakur ve dengeli panoraması.",
-      en: "A tranquil stone terrace atop Istanbul's Third Hill looking straight across the Golden Horn to Galata and the Bosphorus.",
+      tr: "Mimar Sinan'ın üçüncü tepedeki başyapıtı; Haliç'e, Galata Kulesi'ne ve Boğaz girişine bakan şehrin en vakur panoraması.",
+      en: "Mimar Sinan's grand mosque atop Istanbul's Third Hill looking straight across the Golden Horn to Galata and the Bosphorus.",
     },
     tip: {
       tr: "Caminin kuzey bahçe duvarından gün batımından hemen önce şehrin sesini dinle.",
@@ -842,13 +1119,14 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "ist-serdar-i-ekrem",
-    name: "Serdar-ı Ekrem Sokağı",
+    name: { tr: "Serdar-ı Ekrem Sokağı", en: "Serdar-ı Ekrem Street" },
     category: "shopping",
     address: "Şahkulu, Serdar-ı Ekrem Cd., 34421 Beyoğlu, İstanbul",
     city: "İstanbul",
     country: "Turkey",
     latitude: 41.0268,
     longitude: 28.9746,
+    notabilityScore: 52,
     editorialNote: {
       tr: "Doğan Apartmanı gölgesinde yerel moda tasarımcıları, seramik stüdyoları ve sanat kitapçılarının buluştuğu seçkin Galata aksı.",
       en: "A handsome Galata street beneath the historic Doğan Apartments filled with local designers, ceramics, and art books.",
@@ -860,13 +1138,14 @@ const ISTANBUL_SEEDS: LocalizedPlaceSeed[] = [
   },
   {
     id: "ist-fazil-bey",
-    name: "Fazıl Bey'in Türk Kahvesi",
+    name: { tr: "Fazıl Bey'in Türk Kahvesi", en: "Fazıl Bey's Turkish Coffee" },
     category: "drink",
     address: "Serasker Cd. No:1/A, 34710 Kadıköy, İstanbul",
     city: "İstanbul",
     country: "Turkey",
     latitude: 40.9901,
     longitude: 29.0269,
+    notabilityScore: 54,
     editorialNote: {
       tr: "Kadıköy Çarşısı içinde 1923'ten beri kendi çekirdeğini kavurup bakır cezvede pişiren köklü kahve evi.",
       en: "A 1923 Kadıköy Market coffeehouse roasting its own beans and brewing velvety Turkish coffee in copper cezves.",
@@ -891,9 +1170,11 @@ function materializePlaces(
       detourKm = metrics.distanceKm;
       routeOrder = metrics.progress;
     }
+    const localizedName =
+      typeof seed.name === "string" ? seed.name : seed.name[locale];
     return {
       id: seed.id,
-      name: seed.name,
+      name: localizedName,
       category: seed.category,
       editorialNote: seed.editorialNote[locale],
       tip: seed.tip[locale],
@@ -904,6 +1185,7 @@ function materializePlaces(
       longitude: seed.longitude,
       detourKm,
       routeOrder,
+      notabilityScore: seed.notabilityScore ?? 52,
       verifiedBy: "curated" as const,
     };
   });
@@ -944,7 +1226,7 @@ export function getCuratedIstanbul(locale: Locale): TravelPlanResponse {
       locale === "tr"
         ? "Boğaz'ın iki yakasında mimari, gastronomi ve tasarım sokakları."
         : "Architecture, heritage kitchens, and design streets spanning both shores of the Bosphorus.",
-    center: { latitude: 41.015, longitude: 28.99 },
+    center: { latitude: 41.0155, longitude: 28.9765 },
     bbox: computeBbox(places),
     places,
     source: "curated_fallback",

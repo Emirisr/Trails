@@ -37,22 +37,16 @@ async function fetchWithTimeout(
   options: RequestInit = {},
   timeoutMs = 8000
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, {
-      ...options,
-      signal: controller.signal,
-      headers: {
-        "User-Agent": USER_AGENT,
-        Accept: "application/json",
-        ...(options.headers ?? {}),
-      },
-      cache: "no-store",
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      "User-Agent": USER_AGENT,
+      Accept: "application/json",
+      ...(options.headers ?? {}),
+    },
+    cache: "no-store",
+  });
 }
 
 const geocodeCache = new Map<string, GeocodedLocation>();
@@ -293,6 +287,7 @@ export interface RawOsrmLeg {
 export interface RawOsrmRoute {
   distance: number;
   duration: number;
+  hasFerry?: boolean;
   legs?: RawOsrmLeg[];
   geometry: {
     type: "LineString";
@@ -387,7 +382,7 @@ interface RawValhallaLeg {
 }
 
 interface RawValhallaTrip {
-  summary?: { length?: number; time?: number };
+  summary?: { length?: number; time?: number; has_ferry?: boolean };
   legs?: RawValhallaLeg[];
 }
 
@@ -435,6 +430,7 @@ function convertValhallaTripToOsrmRoute(
   const osrmLegs: RawOsrmLeg[] = [];
   let totalDistM = 0;
   let totalDurS = 0;
+  let hasFerry = Boolean(trip.summary?.has_ferry);
 
   for (let i = 0; i < trip.legs.length; i++) {
     const leg = trip.legs[i];
@@ -449,6 +445,10 @@ function convertValhallaTripToOsrmRoute(
     const legDurS = Math.max(0, leg.summary?.time ?? 0);
     totalDistM += legDistM;
     totalDurS += legDurS;
+
+    if (leg.maneuvers?.some((m) => Boolean(m.ferry))) {
+      hasFerry = true;
+    }
 
     const steps: RawOsrmStep[] = [];
     if (includeSteps && leg.maneuvers && leg.maneuvers.length > 0) {
@@ -489,6 +489,7 @@ function convertValhallaTripToOsrmRoute(
   return {
     distance: (trip.summary?.length ?? totalDistM / 1000) * 1000,
     duration: trip.summary?.time ?? totalDurS,
+    hasFerry,
     legs: osrmLegs,
     geometry: {
       type: "LineString",
@@ -501,6 +502,8 @@ let activeValhallaCalls = 0;
 const MAX_VALHALLA_CONCURRENCY = 4;
 const valhallaWaitQueue: Array<() => void> = [];
 let valhallaSlowUntil = 0;
+let footOsrmSlowUntil = 0;
+let driveOsrmSlowUntil = 0;
 
 async function withValhallaSlot<T>(fn: () => Promise<T>): Promise<T> {
   if (activeValhallaCalls >= MAX_VALHALLA_CONCURRENCY) {
@@ -534,17 +537,26 @@ async function queryValhallaProfile(
       ? "bicycle"
       : "auto";
 
+  // Strictly forbid maritime ferries for walking & cycling trails!
+  const costingOptions =
+    profile === "foot"
+      ? { pedestrian: { use_ferry: 0 } }
+      : profile === "bike"
+      ? { bicycle: { use_ferry: 0 } }
+      : undefined;
+
   const payload = JSON.stringify({
     locations: points.map((p) => ({
       lon: p.longitude,
       lat: p.latitude,
     })),
     costing,
+    ...(costingOptions ? { costing_options: costingOptions } : {}),
     ...(alternatives && points.length === 2 ? { alternates: 2 } : {}),
     directions_options: { units: "kilometers" },
   });
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     const outcome = await withValhallaSlot(async () => {
       try {
         const res = await fetchWithTimeout(
@@ -554,7 +566,7 @@ async function queryValhallaProfile(
             headers: { "Content-Type": "application/json" },
             body: payload,
           },
-          timeoutMs
+          Math.min(timeoutMs, 7500)
         );
 
         if (res.status === 429 || res.status === 503) {
@@ -569,24 +581,32 @@ async function queryValhallaProfile(
 
         const out: RawOsrmRoute[] = [];
         const main = convertValhallaTripToOsrmRoute(data.trip, includeSteps);
-        if (main) out.push(main);
+        if (main && (profile === "driving" || !main.hasFerry)) out.push(main);
 
         for (const alt of data.alternates ?? []) {
           const converted = convertValhallaTripToOsrmRoute(
             alt.trip,
             includeSteps
           );
-          if (converted) out.push(converted);
+          if (converted && (profile === "driving" || !converted.hasFerry)) {
+            out.push(converted);
+          }
         }
         return out;
       } catch {
+        // Only cool down Valhalla on genuine network error / timeout — NEVER on valid 200/400 responses!
+        valhallaSlowUntil = Date.now() + 20_000;
         return [] as RawOsrmRoute[];
       }
     });
 
-    if (outcome === "retry") {
-      await new Promise((r) => setTimeout(r, 420 * (attempt + 1)));
+    if (outcome === "retry" && attempt === 0) {
+      await new Promise((r) => setTimeout(r, 300));
       continue;
+    }
+    if (outcome === "retry") {
+      valhallaSlowUntil = Date.now() + 25_000;
+      return [];
     }
     return outcome;
   }
@@ -612,16 +632,59 @@ export async function queryOsrmProfile(
     includeSteps ? "true" : "false"
   }${alternatives && points.length === 2 ? "&alternatives=3" : ""}`;
 
+  const isDeHost = profile === "foot" || profile === "bike";
+
   const tryOsrm = async (): Promise<RawOsrmRoute[]> => {
-    const res = await fetchWithTimeout(osrmUrl, {}, Math.min(timeoutMs, 4200));
-    if (!res.ok) throw new Error("osrm_http");
-    const data = (await res.json()) as { routes?: RawOsrmRoute[] };
-    const valid = (data.routes ?? []).filter(
-      (r) =>
-        r.geometry?.type === "LineString" && r.geometry.coordinates.length > 1
-    );
-    if (valid.length === 0) throw new Error("osrm_empty");
-    return valid;
+    if (isDeHost && Date.now() < footOsrmSlowUntil) {
+      throw new Error("foot_osrm_cooldown");
+    }
+    if (!isDeHost && Date.now() < driveOsrmSlowUntil) {
+      throw new Error("drive_osrm_cooldown");
+    }
+    const maxAttempts = isDeHost ? 1 : 2;
+    const reqTimeout = isDeHost
+      ? Math.min(timeoutMs, 2400)
+      : Math.min(timeoutMs, 3200);
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetchWithTimeout(osrmUrl, {}, reqTimeout);
+        if (res.status === 429 || res.status === 503) {
+          if (attempt + 1 < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 300));
+            continue;
+          }
+          if (isDeHost) footOsrmSlowUntil = Date.now() + 2 * 60_000;
+          else driveOsrmSlowUntil = Date.now() + 90_000;
+          throw new Error("osrm_rate_limit");
+        }
+        if (!res.ok) throw new Error("osrm_http");
+        const data = (await res.json()) as { routes?: RawOsrmRoute[] };
+        const valid = (data.routes ?? []).filter((r) => {
+          if (r.geometry?.type !== "LineString" || r.geometry.coordinates.length <= 1) {
+            return false;
+          }
+          // Reject ferry segments for pure walking / cycling city trails
+          if (profile === "foot" || profile === "bike") {
+            const usesFerry = (r.legs ?? []).some((leg) =>
+              (leg.steps ?? []).some((s) => s.mode === "ferry")
+            );
+            if (usesFerry) return false;
+          }
+          return true;
+        });
+        if (valid.length === 0) throw new Error("osrm_empty");
+        return valid;
+      } catch (err) {
+        if (isDeHost) {
+          footOsrmSlowUntil = Date.now() + 2 * 60_000;
+        } else if (attempt + 1 >= maxAttempts) {
+          driveOsrmSlowUntil = Date.now() + 90_000;
+        }
+        if (attempt + 1 >= maxAttempts) throw err;
+      }
+    }
+    throw new Error("osrm_failed");
   };
 
   const tryValhalla = async (): Promise<RawOsrmRoute[]> => {
@@ -629,12 +692,11 @@ export async function queryOsrmProfile(
     const vRes = await queryValhallaProfile(
       points,
       profile,
-      false,
+      alternatives,
       includeSteps,
-      Math.min(timeoutMs, 3500)
+      Math.min(timeoutMs, 7500)
     );
     if (vRes.length === 0) {
-      valhallaSlowUntil = Date.now() + 2 * 60_000;
       throw new Error("valhalla_empty");
     }
     return vRes;
@@ -666,30 +728,53 @@ export async function fetchChainedCityRoute(
 } | null> {
   if (stops.length < 2) return null;
 
-  const chunkSize = 18;
+  const chunkSize = profile === "foot" || profile === "bike" ? 10 : 16;
   const chunks: { latitude: number; longitude: number }[][] = [];
   for (let i = 0; i < stops.length - 1; i += chunkSize - 1) {
     const slice = stops.slice(i, Math.min(stops.length, i + chunkSize));
     if (slice.length >= 2) chunks.push(slice);
   }
 
+  // NEVER fall back from walking/cycling to motorway driving (which crosses car tunnels/bridges)!
   const fallbackOrder: Array<"foot" | "bike" | "driving"> =
     profile === "foot"
-      ? ["foot", "bike", "driving"]
+      ? ["foot"]
       : profile === "bike"
-        ? ["bike", "foot", "driving"]
+        ? ["bike", "foot"]
         : ["driving", "bike", "foot"];
+
+  const needSteps = profile === "foot" || profile === "bike";
 
   const stitched: [number, number][] = [];
   let totalDist = 0;
   let totalDur = 0;
 
   for (const chunk of chunks) {
+    let chunkStraightM = 0;
+    for (let i = 0; i < chunk.length - 1; i++) {
+      chunkStraightM +=
+        haversineKm(
+          chunk[i].latitude,
+          chunk[i].longitude,
+          chunk[i + 1].latitude,
+          chunk[i + 1].longitude
+        ) * 1000;
+    }
+
     let resolved: RawOsrmRoute | null = null;
     for (const prof of fallbackOrder) {
-      const res = await queryOsrmProfile(chunk, prof, false, false);
+      const res = await queryOsrmProfile(chunk, prof, false, needSteps);
       if (res[0]) {
-        resolved = res[0];
+        // Guard against impossible pedestrian/bike bridge-detour loops (e.g. >3.4x straight-line across water!)
+        if (
+          profile === "foot" &&
+          chunkStraightM > 500 &&
+          res[0].distance > Math.max(5200, chunkStraightM * 3.4)
+        ) {
+          resolved = null;
+        } else {
+          resolved = res[0];
+        }
         break;
       }
     }
@@ -708,11 +793,26 @@ export async function fetchChainedCityRoute(
 
     for (let i = 0; i < chunk.length - 1; i++) {
       const pair = [chunk[i], chunk[i + 1]];
+      const pairStraightM =
+        haversineKm(
+          pair[0].latitude,
+          pair[0].longitude,
+          pair[1].latitude,
+          pair[1].longitude
+        ) * 1000;
       let pairRoute: RawOsrmRoute | null = null;
       for (const prof of fallbackOrder) {
-        const res = await queryOsrmProfile(pair, prof, false, false);
+        const res = await queryOsrmProfile(pair, prof, false, needSteps);
         if (res[0]) {
-          pairRoute = res[0];
+          if (
+            profile === "foot" &&
+            pairStraightM > 200 &&
+            res[0].distance > Math.max(3500, pairStraightM * 3.6)
+          ) {
+            pairRoute = null;
+          } else {
+            pairRoute = res[0];
+          }
           break;
         }
       }
@@ -721,11 +821,10 @@ export async function fetchChainedCityRoute(
         totalDur += pairRoute.duration;
         const c = pairRoute.geometry.coordinates;
         stitched.push(...(stitched.length > 0 ? c.slice(1) : c));
-      } else {
+      } else if (profile === "driving") {
         const a = pair[0];
         const b = pair[1];
-        totalDist +=
-          haversineKm(a.latitude, a.longitude, b.latitude, b.longitude) * 1000;
+        totalDist += pairStraightM * 1.15;
         stitched.push([a.longitude, a.latitude], [b.longitude, b.latitude]);
       }
     }

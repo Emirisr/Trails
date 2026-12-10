@@ -779,9 +779,15 @@ export function pathLengthKm(
 // ============================================================================
 
 const TARGET_STOPS_MATRIX: Record<TrailDays, Record<TrailPace, number>> = {
-  1: { low: 10, medium: 18, high: 28 },
-  2: { low: 20, medium: 34, high: 50 },
-  3: { low: 30, medium: 48, high: 68 },
+  1: { low: 5, medium: 8, high: 11 },
+  2: { low: 9, medium: 14, high: 18 },
+  3: { low: 13, medium: 19, high: 24 },
+};
+
+const MAX_WALK_KM_MATRIX: Record<TrailDays, Record<TrailPace, number>> = {
+  1: { low: 6.5, medium: 9.5, high: 12.5 },
+  2: { low: 12.5, medium: 17.5, high: 22.5 },
+  3: { low: 18.0, medium: 24.5, high: 29.0 },
 };
 
 function findNearestTransitHub(
@@ -837,17 +843,63 @@ export function buildDynamicCityTrail(params: {
   const filteredPool = places.filter((p) => topicSet.has(p.category));
   if (filteredPool.length < 2) return null;
 
-  // Strict urban core radius — never place walking stops outside the city!
-  const maxRadiusKm =
-    days === 1 ? (pace === "low" ? 2.6 : pace === "medium" ? 3.8 : 4.8) : days === 2 ? 5.8 : 7.2;
+  // Compute fame-weighted tourist core anchor from top iconic landmarks
+  // so routes center on the true historic heart (e.g. Sultanahmet/Galata, NEVER Aksaray/Yenikapı!)
+  const fameSortedAll = [...places]
+    .filter(
+      (p) =>
+        fastDistKm(center.latitude, center.longitude, p.latitude, p.longitude) <= 8
+    )
+    .sort(
+      (a, b) =>
+        ((b.notabilityScore ?? 0) + (b.verifiedBy === "curated" ? 16 : 0)) -
+        ((a.notabilityScore ?? 0) + (a.verifiedBy === "curated" ? 16 : 0))
+    )
+    .slice(0, 8);
+
+  const anchor =
+    fameSortedAll.length >= 3
+      ? {
+          latitude:
+            fameSortedAll.reduce((s, p) => s + p.latitude, 0) /
+            fameSortedAll.length,
+          longitude:
+            fameSortedAll.reduce((s, p) => s + p.longitude, 0) /
+            fameSortedAll.length,
+        }
+      : center;
+
+  // Tight, human-walkable urban core radius (wider only for transit/drive)
+  const isWalk = transportMode === "walk";
+  const maxRadiusKm = isWalk
+    ? days === 1
+      ? pace === "low"
+        ? 2.2
+        : pace === "medium"
+        ? 2.9
+        : 3.6
+      : days === 2
+      ? pace === "high"
+        ? 4.4
+        : 3.8
+      : pace === "high"
+      ? 5.0
+      : 4.4
+    : days === 1
+    ? pace === "low"
+      ? 3.2
+      : 4.5
+    : days === 2
+    ? 5.8
+    : 6.8;
 
   const rankPlace = (p: VerifiedPlace) => {
-    const distKm = fastDistKm(center.latitude, center.longitude, p.latitude, p.longitude);
+    const distKm = fastDistKm(anchor.latitude, anchor.longitude, p.latitude, p.longitude);
     const score =
       (p.notabilityScore ?? 0) +
-      (p.verifiedBy === "curated" ? 14 : 0) +
+      (p.verifiedBy === "curated" ? 16 : 0) +
       (p.verifiedBy === "wikipedia" ? 6 : 0);
-    return { place: p, distKm, rank: score - distKm * 1.1 };
+    return { place: p, distKm, rank: score - distKm * (isWalk ? 2.4 : 1.3) };
   };
 
   let ranked = filteredPool
@@ -855,12 +907,49 @@ export function buildDynamicCityTrail(params: {
     .filter((item) => item.distKm <= maxRadiusKm)
     .sort((a, b) => b.rank - a.rank);
 
-  // Broaden slightly within urban limits only (never into rural outskirts!)
+  // Broaden slightly within urban limits only if genuinely sparse
   if (ranked.length < Math.min(targetCount, filteredPool.length)) {
     ranked = filteredPool
       .map(rankPlace)
-      .filter((item) => item.distKm <= Math.min(8.5, maxRadiusKm * 1.35))
+      .filter((item) => item.distKm <= Math.min(isWalk ? 5.6 : 8.0, maxRadiusKm * 1.25))
       .sort((a, b) => b.rank - a.rank);
+  }
+
+  // In WALK mode, exclude island / boat-only sights (e.g. Kız Kulesi / Maiden's Tower, Alcatraz)
+  // AND keep stops inside the primary walkable connected component (<= 1.15 km hops)
+  // so pedestrians NEVER get routed across straits (e.g. Bosphorus) or onto ferries!
+  if (isWalk && ranked.length >= 4) {
+    const BOAT_ONLY_LANDMARK_PATTERN =
+      /(kız kulesi|maiden'?s tower|alcatraz|statue of liberty|liberty island|ellis island|büyükada|heybeliada|burgazada|kınalıada)/i;
+    const landRanked = ranked.filter(
+      (item) => !BOAT_ONLY_LANDMARK_PATTERN.test(item.place.name)
+    );
+    if (landRanked.length >= 4) {
+      ranked = landRanked;
+    }
+
+    const reachable = new Set<string>([ranked[0].place.id]);
+    const queue: VerifiedPlace[] = [ranked[0].place];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      for (const item of ranked) {
+        if (reachable.has(item.place.id)) continue;
+        if (
+          fastDistKm(
+            curr.latitude,
+            curr.longitude,
+            item.place.latitude,
+            item.place.longitude
+          ) <= 1.15
+        ) {
+          reachable.add(item.place.id);
+          queue.push(item.place);
+        }
+      }
+    }
+    if (reachable.size >= Math.min(4, targetCount)) {
+      ranked = ranked.filter((item) => reachable.has(item.place.id));
+    }
   }
 
   // Round-robin balanced selection across all chosen topics so combos stay evenly represented!
@@ -897,7 +986,54 @@ export function buildDynamicCityTrail(params: {
   if (picked.length < 2) return null;
 
   // Optimize stop sequence via ultra-fast Nearest-Neighbor + 2-Opt TSP!
-  const ordered = optimizeOrderTsp(picked);
+  let ordered = optimizeOrderTsp(picked);
+
+  // Enforce realistic human walking distance cap (NEVER 62 km!) by pruning the highest-detour outlier stops
+  if (isWalk) {
+    const maxWalkKm = MAX_WALK_KM_MATRIX[days][pace];
+    const minKeep = Math.min(ordered.length, Math.max(4, days * 3));
+    let guard = 0;
+    while (
+      ordered.length > minKeep &&
+      pathLengthKm(ordered) * 1.24 > maxWalkKm &&
+      guard < 24
+    ) {
+      guard++;
+      // Protect top-3 iconic landmarks; drop whichever remaining stop saves the most walking km!
+      const topProtectedIds = new Set(
+        [...ordered]
+          .sort((a, b) => (b.notabilityScore ?? 0) - (a.notabilityScore ?? 0))
+          .slice(0, 3)
+          .map((p) => p.id)
+      );
+      let bestDropIdx = -1;
+      let bestSavings = -1;
+      for (let idx = 0; idx < ordered.length; idx++) {
+        if (topProtectedIds.has(ordered[idx].id)) continue;
+        const prev = idx > 0 ? ordered[idx - 1] : null;
+        const next = idx < ordered.length - 1 ? ordered[idx + 1] : null;
+        let savings = 0;
+        if (prev && next) {
+          savings =
+            fastDistKm(prev.latitude, prev.longitude, ordered[idx].latitude, ordered[idx].longitude) +
+            fastDistKm(ordered[idx].latitude, ordered[idx].longitude, next.latitude, next.longitude) -
+            fastDistKm(prev.latitude, prev.longitude, next.latitude, next.longitude);
+        } else if (prev) {
+          savings = fastDistKm(prev.latitude, prev.longitude, ordered[idx].latitude, ordered[idx].longitude);
+        } else if (next) {
+          savings = fastDistKm(ordered[idx].latitude, ordered[idx].longitude, next.latitude, next.longitude);
+        }
+        if (savings > bestSavings) {
+          bestSavings = savings;
+          bestDropIdx = idx;
+        }
+      }
+      if (bestDropIdx === -1) break;
+      ordered.splice(bestDropIdx, 1);
+      ordered = optimizeOrderTsp(ordered);
+    }
+  }
+
   const perDay = Math.ceil(ordered.length / days);
   const daySplits = ordered.map((_, idx) => Math.min(days, Math.floor(idx / perDay) + 1));
 

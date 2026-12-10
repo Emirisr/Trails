@@ -282,24 +282,28 @@ export function deduplicatePlaces(
 ): VerifiedPlace[] {
   const unique: VerifiedPlace[] = [];
   const seenNames = new Set<string>();
-  const spatialCells = new Set<string>();
 
   for (const item of places) {
     const key = item.name
       .toLowerCase()
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "")
+      .replace(/ı/g, "i")
       .replace(/\s+/g, " ")
       .trim();
     if (seenNames.has(key)) continue;
 
-    const cellLat = Math.floor(item.latitude * 2500);
-    const cellLng = Math.floor(item.longitude * 2500);
-    const cellKey = `${item.category}:${cellLat}:${cellLng}`;
-    if (spatialCells.has(cellKey)) continue;
+    // Spatial dedup: catch bilingual/duplicate pins for the exact same landmark within 75m (same category)
+    // or within 45m (cross-category, e.g. same palace/mosque tagged must_see + museum)
+    const isNearDup = unique.some((u) => {
+      const dist = haversineKm(u.latitude, u.longitude, item.latitude, item.longitude);
+      if (dist < 0.045) return true;
+      if (u.category === item.category && dist < 0.075) return true;
+      return false;
+    });
+    if (isNearDup) continue;
 
     seenNames.add(key);
-    spatialCells.add(cellKey);
     unique.push(item);
   }
 
@@ -312,8 +316,8 @@ export function deduplicatePlaces(
 
 // ============================================================================
 // STRICT TURKISH + ENGLISH WIKIPEDIA REGIONAL HERITAGE COMPLEMENT
-// Captures rural monasteries, ancient cities, waterfalls & museums within 90 km
-// while strictly blocking high schools, universities, stadiums, hospitals & offices!
+// Strictly respects active UI locale (via Wikipedia langlinks + language-pure copy),
+// enforces real pageview fame floor, and blocks obscure statues/schools/hospitals!
 // ============================================================================
 
 interface WikiRichPage {
@@ -323,29 +327,44 @@ interface WikiRichPage {
   description?: string;
   pageviews?: Record<string, number | null>;
   coordinates?: Array<{ lat: number; lon: number }>;
+  langlinks?: Array<{ lang: string; "*": string }>;
+  sourceLang?: "en" | "tr";
 }
 
 const NOISE_WIKI_PATTERN =
-  /(station|railway|metro|tram|airport|aerodrome|havalimanı|havaalanı|otogar|school|high school|academy|university|college|lisesi|lise\b|ilkokul|ortaokul|üniversite|universite|fakülte|fakulte|okul|kolej|enstitü|hospital|clinic|medical|hastane|tıp merkezi|football|soccer|basketball|volleyball|stadium|arena|stadyum|stadion|spor salonu|spor kulübü|belediyespor|election|seçim|municipality|borough|province|prefecture|district|canton|county|department|commune|neighbourhood|neighborhood|quarter of|suburb of|village in|town in|city in|belediyesi|belediye\b|kaymakamlık|valilik|ilçesi|mahallesi|beldesi|eyalet|vilayet|sancak|company|corporation|stock exchange|defunct|former|murder|attack|bombing|massacre|fire of|battle of|siege of|treaty of|crash|accident|prison|jail|cezaevi|cemetery|burial ground|mezarlık|mezarlığı|embassy|consulate|ministry|adliye|karakol|kışla|hackerspace|squat|office building|residential|suburb|motorway|highway|autobahn|junction|interchange|power plant|santral|barajı|radio station|television|newspaper|alışveriş merkezi|hamam|hamamı|kaplıca|bathhouse|sauna|büstü|çocuk parkı|oyun parkı|painting by|oil on canvas|novel by|film\b|music venue|concert hall.*pop)/i;
+  /(station|railway|metro|tram|airport|aerodrome|havalimanı|havaalanı|otogar|school|high school|academy|university|college|lisesi|lise\b|ilkokul|ortaokul|üniversite|universite|fakülte|fakulte|okul|kolej|enstitü|hospital|clinic|medical|hastane|tıp merkezi|football|soccer|basketball|volleyball|stadium|arena|stadyum|stadion|spor salonu|spor kulübü|belediyespor|election|seçim|municipality|borough|province|prefecture|district|canton|county|department|commune|neighbourhood|neighborhood|quarter of|suburb of|village in|town in|city in|locality in|settlement in|hamlet in|small locality|tätort|småort|unincorporated|census-designated|yerleşim yeri|köyü\b|\bköy\b|\bcamp\b|camping|kamp alanı|stugby|caravan|belediyesi|belediye\b|kaymakamlık|valilik|ilçesi|mahallesi|beldesi|\bsemt\b|\bsemti\b|eyalet|vilayet|sancak|metropolitan area|büyükşehir|geographical region|coğrafi bölge|macroregion|traditional region|historical region|tarihi bölge|\bbölgesi\b|\bfylke\b|\blandskap\b|\blandsdel\b|(?:kuzey|güney|doğu|batı|orta|northern|southern|eastern|western|central)\s+(?:norveç|norway|isveç|sweden|finlandiya|finland|almanya|germany|fransa|france|italya|italy|ispanya|spain|türkiye|turkey|anadolu|anatolia|avrupa|europe|iskandinav|scandinavia|britanya|britain|ingiltere|england|iskoçya|scotland|irlanda|ireland|yunanistan|greece|japonya|japan|rusya|russia|polonya|poland|avusturya|austria|isviçre|switzerland)|konstantinopolis|constantinople|byzantium|bizantion|imparatorlu|empire\b|başkenti|former capital|capital of|historical city|tarihi şehir|tarihi kent|sultanate|kingdom of|republic of|duchy of|patriarchate|archdiocese|mountain range|mountains of|dağları\b|sıradağ|\balps\b|\balpler\b|national park|millî park|milli park|nature reserve|naturreservat|tabiat parkı|tabiat koruma|biosphere reserve|wilderness|archipelago|takımada|peninsula|yarımada|plateau\b|platosu\b|tundra\b|glacier\b|buzulu\b|\bfjord\b|fiyordu|fiyort\b|gulf of|körfezi\b|\bhaliç\b|golden horn|\bbosphorus\b|boğazı\b|marmara denizi|sea of |denizi\b|strait of|prens adaları|princes' islands|former palace|demolished|yıkılmış|company|corporation|stock exchange|defunct|former|murder|attack|bombing|massacre|fire of|battle of|siege of|treaty of|crash|accident|prison|jail|cezaevi|cemetery|burial ground|mezarlık|mezarlığı|embassy|consulate|ministry|adliye|karakol|kışla|hackerspace|squat|office building|residential|suburb|motorway|highway|autobahn|junction|interchange|power plant|santral|barajı|radio station|television|newspaper|alışveriş merkezi|hamam|hamamı|kaplıca|bathhouse|sauna|büstü|büst\b|heykeli|heykel\b|\bstatue\b|sculpture\b|anıtı\b|çeşmesi|çeşme\b|sebili|türbesi|mescidi|mescit\b|çocuk parkı|oyun parkı|painting by|oil on canvas|novel by|film\b|music venue|concert hall.*pop|iş hanı|iş merkezi|rezidans|plaza\b|iskelesi\b)/i;
+
+function isCoarseMacroCoordinate(lat: number, lon: number): boolean {
+  const latHalf = Math.abs(lat * 2 - Math.round(lat * 2)) < 0.0005;
+  const lonHalf = Math.abs(lon * 2 - Math.round(lon * 2)) < 0.0005;
+  const latMinute = Math.abs(lat * 60 - Math.round(lat * 60)) < 0.003;
+  const lonMinute = Math.abs(lon * 60 - Math.round(lon * 60)) < 0.003;
+  return (latHalf && lonHalf) || (latMinute && lonMinute && (latHalf || lonHalf));
+}
 
 function classifyWikiPlace(title: string, description: string): CategoryId {
   const text = `${title} ${description}`.toLowerCase();
+  const isStatueOrPark =
+    /(heykel|büst|statue|sculpture|fountain|çeşme|park\b|parkı|square|meydan)/i.test(
+      text
+    );
   if (
-    /\b(museum|gallery|kunsthalle|pinakothek|müze|müzesi|galeri|library|kütüphane)\b/.test(
+    !isStatueOrPark &&
+    /\b(museum|gallery of art|art gallery|kunsthalle|pinakothek|müze|müzesi|sanat galerisi)\b/.test(
       text
     )
   ) {
     return "museum";
   }
   if (
-    /\b(viewpoint|lookout|observatory|tower|bridge|bay|beach|cliff|fjord|lake|waterfall|canyon|gorge|park|garden|botanical|island|köprü|şelale|şelalesi|kanyon|kanyonu|tepe|koy|koyu|plaj|plajı|sahil|peribaca)\b/.test(
+    /\b(viewpoint|lookout|observatory|waterfall|canyon|gorge|cliff|fjord|lake|beach|botanical|şelale|şelalesi|kanyon|kanyonu|tepe|koy|koyu|plaj|plajı|sahil|peribaca)\b/.test(
       text
     )
   ) {
     return "viewpoint";
   }
   if (
-    /\b(restaurant|bistro|bakery|taverna|trattoria|brasserie|food hall|lokanta)\b/.test(
+    /\b(restaurant|bistro|bakery|taverna|trattoria|brasserie|food hall|lokanta|lokantası)\b/.test(
       text
     )
   ) {
@@ -359,7 +378,7 @@ function classifyWikiPlace(title: string, description: string): CategoryId {
     return "drink";
   }
   if (
-    /\b(market|bazaar|marketplace|arcade|passage|bookshop|antique|çarşı|çarşısı|pazar|bedesten|hanı)\b/.test(
+    /\b(bazaar|grand bazaar|spice bazaar|market hall|marketplace|arcade|passage|bookshop|antique|çarşı|çarşısı|bedesten|arasta)\b/.test(
       text
     )
   ) {
@@ -372,9 +391,10 @@ function buildWikiCopy(
   category: CategoryId,
   description: string | undefined,
   cityName: string,
-  locale: Locale
+  locale: Locale,
+  descMatchesLocale: boolean
 ): { editorialNote: string; tip: string } {
-  const cleanDesc = description?.trim();
+  const cleanDesc = descMatchesLocale ? description?.trim() : undefined;
   if (cleanDesc && cleanDesc.length >= 10 && cleanDesc.length <= 220) {
     const sentence = cleanDesc.endsWith(".") ? cleanDesc : `${cleanDesc}.`;
     return {
@@ -385,15 +405,43 @@ function buildWikiCopy(
           : "Standout verified cultural and regional highlight.",
     };
   }
+  if (locale === "tr") {
+    switch (category) {
+      case "museum":
+        return {
+          editorialNote: `${cityName} tarihini, sanatını ve kültürel mirasını yansıtan öne çıkan müze.`,
+          tip: "Kalıcı koleksiyon salonlarını rahat gezmek için en az 45–60 dakika ayır.",
+        };
+      case "viewpoint":
+        return {
+          editorialNote: `${cityName} silüetini ve çevresini en iyi açıdan izleyebileceğin popüler seyir noktası.`,
+          tip: "Gün ışığında veya gün batımından 30 dakika önce ziyaret etmek en net manzarayı sunar.",
+        };
+      case "shopping":
+        return {
+          editorialNote: `${cityName} yerel kültürünü ve geleneksel zanaatını yansıtan tarihi çarşı ve pazar durağı.`,
+          tip: "Gündüz saatlerinde tarihi koridorları ve yerel tezgahları yürüyerek keşfet.",
+        };
+      case "eat":
+        return {
+          editorialNote: `${cityName} yerel mutfak kültüründe öne çıkan doğrulanmış gastronomi durağı.`,
+          tip: "Bölgenin imza lezzetlerini ve günün öne çıkan tabaklarını dene.",
+        };
+      case "drink":
+        return {
+          editorialNote: `${cityName} şehir gezisi sırasında mola vermek için öne çıkan kafe veya lokal durak.`,
+          tip: "Yürüyüş temposunu dinlendirmek için ideal mola noktası.",
+        };
+      default:
+        return {
+          editorialNote: `${cityName} merkezinde tarihsel ve mimari önemiyle öne çıkan ikonik gezi noktası.`,
+          tip: "Gün ışığında ziyaret etmek mimari detayları görmek için en keyifli deneyimi sunar.",
+        };
+    }
+  }
   return {
-    editorialNote:
-      locale === "tr"
-        ? `${cityName} çevresinde öne çıkan tarihi veya doğal miras noktası.`
-        : `Notable historic or natural landmark around ${cityName}.`,
-    tip:
-      locale === "tr"
-        ? "Gün ışığında ziyaret etmek en keyifli deneyimi sunar."
-        : "Best visited in clear daylight.",
+    editorialNote: `Notable historic or cultural landmark in ${cityName}.`,
+    tip: "Best visited in clear daylight.",
   };
 }
 
@@ -404,16 +452,17 @@ async function fetchWikipediaNearFamous(params: {
   longitude: number;
   radiusKm: number;
   lang: "en" | "tr";
+  includeTrLangLinks?: boolean;
 }): Promise<WikiRichPage[]> {
-  const { latitude, longitude, radiusKm, lang } = params;
-  const cacheKey = `${lang}:${latitude.toFixed(2)}:${longitude.toFixed(2)}:${radiusKm}`;
+  const { latitude, longitude, radiusKm, lang, includeTrLangLinks = false } = params;
+  const cacheKey = `${lang}:${includeTrLangLinks ? "lltr:" : ""}${latitude.toFixed(2)}:${longitude.toFixed(2)}:${radiusKm}`;
   const cached = wikiNearCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) return cached.pages;
 
   const keywords =
     lang === "tr"
-      ? "(müze OR kale OR saray OR camii OR kilise OR medrese OR şelale OR kanyon OR manastır OR köprü OR meydanı OR çarşı OR kulesi OR antik OR parkı)"
-      : "(museum OR palace OR castle OR cathedral OR church OR square OR park OR bridge OR market OR tower OR gallery OR monument OR abbey OR fortress OR opera OR theatre OR restaurant OR cafe OR pub OR brewery)";
+      ? "(müze OR kale OR saray OR camii OR kilise OR medrese OR şelale OR kanyon OR manastır OR köprü OR meydanı OR çarşı OR kulesi OR antik OR sarnıcı)"
+      : "(museum OR palace OR castle OR cathedral OR church OR mosque OR square OR bridge OR bazaar OR market OR tower OR gallery OR abbey OR fortress OR opera OR cistern)";
 
   const query = `nearcoord:${radiusKm}km,${latitude.toFixed(4)},${longitude.toFixed(4)} ${keywords}`;
 
@@ -422,9 +471,18 @@ async function fetchWikipediaNearFamous(params: {
   url.searchParams.set("generator", "search");
   url.searchParams.set("gsrsearch", query);
   url.searchParams.set("gsrlimit", "50");
-  url.searchParams.set("prop", "coordinates|description|info|pageviews");
+  url.searchParams.set(
+    "prop",
+    includeTrLangLinks
+      ? "coordinates|description|info|pageviews|langlinks"
+      : "coordinates|description|info|pageviews"
+  );
   url.searchParams.set("colimit", "max");
   url.searchParams.set("pvipdays", "3");
+  if (includeTrLangLinks) {
+    url.searchParams.set("lllang", "tr");
+    url.searchParams.set("lllimit", "max");
+  }
   url.searchParams.set("format", "json");
 
   const data = await fetchJsonWithTimeout<{
@@ -439,7 +497,10 @@ async function fetchWikipediaNearFamous(params: {
     4500
   );
 
-  const pages = data?.query?.pages ? Object.values(data.query.pages) : [];
+  const pages = (data?.query?.pages ? Object.values(data.query.pages) : []).map((p) => ({
+    ...p,
+    sourceLang: lang,
+  }));
   if (wikiNearCache.size >= 250) {
     const oldest = wikiNearCache.keys().next().value;
     if (oldest) wikiNearCache.delete(oldest);
@@ -448,11 +509,15 @@ async function fetchWikipediaNearFamous(params: {
   return pages;
 }
 
-function scoreWikiPopularity(page: WikiRichPage): number {
-  const views = Object.values(page.pageviews ?? {}).reduce<number>(
+function getWikiViews(page: WikiRichPage): number {
+  return Object.values(page.pageviews ?? {}).reduce<number>(
     (acc, v) => acc + (typeof v === "number" ? v : 0),
     0
   );
+}
+
+function scoreWikiPopularity(page: WikiRichPage): number {
+  const views = getWikiViews(page);
   const len = page.length ?? 0;
   // Combine real human pageviews + rich article depth -> true global fame!
   return views * 4 + Math.round(len / 75);
@@ -466,27 +531,47 @@ function convertWikiPages(params: {
   routeCoords?: [number, number][];
 }): VerifiedPlace[] {
   const out: VerifiedPlace[] = [];
-  const sorted = [...params.pages].sort(
-    (a, b) => scoreWikiPopularity(b) - scoreWikiPopularity(a)
-  );
+  // Prefer native locale pages first so TR articles win over EN equivalents in TR mode,
+  // while ranking within each group by real human popularity!
+  const sorted = [...params.pages].sort((a, b) => {
+    const aNative = a.sourceLang === params.locale ? 1 : 0;
+    const bNative = b.sourceLang === params.locale ? 1 : 0;
+    if (aNative !== bNative) return bNative - aNative;
+    return scoreWikiPopularity(b) - scoreWikiPopularity(a);
+  });
   const cityLower = params.fallbackCity.toLowerCase();
 
   for (const page of sorted) {
     const coord = page.coordinates?.[0];
     if (!coord) continue;
-    if (page.length !== undefined && page.length < 1400) continue;
+    if (isCoarseMacroCoordinate(coord.lat, coord.lon)) continue;
+    const views = getWikiViews(page);
+    const len = page.length ?? 0;
+    // Strict real-fame floor: reject obscure 9-review stubs!
+    if (len < 2200 && views < 15) continue;
+    if (views < 6 && len < 6000) continue;
 
     const desc = page.description?.trim() ?? "";
-    const titleLower = page.title.toLowerCase();
+    const trLinkedTitle =
+      params.locale === "tr" && page.sourceLang === "en"
+        ? page.langlinks?.find((l) => l.lang === "tr")?.["*"]?.trim()
+        : undefined;
+    const displayTitle = (trLinkedTitle || page.title.trim())
+      .replace(/\s*\([^)]*\)\s*$/, "")
+      .trim();
+    const titleLower = displayTitle.toLowerCase();
+    const rawTitleLower = page.title.toLowerCase();
+
     if (
-      page.title.length < 3 ||
-      /^\d{4}\b/.test(page.title) ||
+      displayTitle.length < 3 ||
+      /^\d{4}\b/.test(displayTitle) ||
       /^(list of|timeline of|history of|geography of|economy of|demographics of|culture of|politics of|crown of|imperial crown)/i.test(
         page.title
       ) ||
       titleLower === cityLower ||
+      rawTitleLower === cityLower ||
       titleLower.startsWith(`${cityLower},`) ||
-      NOISE_WIKI_PATTERN.test(`${page.title} ${desc}`)
+      NOISE_WIKI_PATTERN.test(`${page.title} ${displayTitle} ${desc}`)
     ) {
       continue;
     }
@@ -499,18 +584,37 @@ function convertWikiPages(params: {
     );
     if (dist > params.centerAnchor.maxKm) continue;
 
-    const category = classifyWikiPlace(page.title, desc);
+    // If an already-added native-locale entry sits within 150m, boost its fame score and skip the foreign duplicate!
+    const existingNearby = out.find(
+      (u) => haversineKm(u.latitude, u.longitude, coord.lat, coord.lon) < 0.15
+    );
+    const pop = scoreWikiPopularity(page);
+    const fameBonus = Math.min(
+      26,
+      Math.max(4, Math.floor(Math.log2(Math.max(16, pop)) * 2.3))
+    );
+    const computedScore = 24 + fameBonus;
+
+    // In city mode, outer-ring (>3.6 km) Wikipedia articles must be genuinely blockbuster landmarks!
+    if (!params.routeCoords && dist > 3.6 && computedScore < 46) {
+      continue;
+    }
+
+    if (existingNearby) {
+      if ((existingNearby.notabilityScore ?? 0) < computedScore) {
+        existingNearby.notabilityScore = computedScore;
+      }
+      continue;
+    }
+
+    const category = classifyWikiPlace(`${page.title} ${displayTitle}`, desc);
+    const descMatchesLocale = !page.sourceLang || page.sourceLang === params.locale;
     const copy = buildWikiCopy(
       category,
       desc || undefined,
       params.fallbackCity,
-      params.locale
-    );
-
-    const pop = scoreWikiPopularity(page);
-    const fameBonus = Math.min(
-      24,
-      Math.max(4, Math.floor(Math.log2(Math.max(16, pop)) * 2.2))
+      params.locale,
+      descMatchesLocale
     );
 
     let detourKm: number | undefined;
@@ -522,8 +626,8 @@ function convertWikiPages(params: {
     }
 
     out.push({
-      id: `wiki-${page.pageid}`,
-      name: page.title,
+      id: `wiki-${page.sourceLang ?? params.locale}-${page.pageid}`,
+      name: displayTitle,
       category,
       editorialNote: copy.editorialNote,
       tip: copy.tip,
@@ -533,57 +637,58 @@ function convertWikiPages(params: {
       longitude: coord.lon,
       detourKm,
       routeOrder,
-      notabilityScore: 24 + fameBonus,
+      notabilityScore: computedScore,
       verifiedBy: "wikipedia",
     });
   }
-  return out;
+  return out.sort((a, b) => (b.notabilityScore ?? 0) - (a.notabilityScore ?? 0));
 }
 
 /**
  * ICONICITY-FIRST UNIFIED CITY DISCOVERY (~700ms!)
  * 1) Wikipedia `nearcoord` + `colimit=max` + real human `pageviews` popularity ranking
- *    (guarantees Rijksmuseum, Van Gogh Museum, Schönbrunn, Hofburg, Cathedral of Our Lady, etc. rank #1!)
- * 2) Strictly Curated OpenFreeMap Vector Tiles (signature restaurants/cafés + real Metro/Tram/Train stations!)
+ *    + `langlinks` title localization (100% consistent TR or EN names & descriptions!)
+ * 2) Strictly Quality-Gated OpenFreeMap Vector Tiles (top landmarks + Metro/Tram/Train stations!)
  */
 export async function discoverCityWithTransit(params: {
   cityName: string;
   center: { latitude: number; longitude: number };
   locale: Locale;
 }): Promise<{ places: VerifiedPlace[]; transitHubs: TransitHub[] }> {
-  const [tileRes, wikiEn, wikiTr] = await Promise.all([
+  const [tileRes, wikiTr, wikiEn] = await Promise.all([
     harvestCityFromVectorTiles({
       center: params.center,
       cityName: params.cityName,
       locale: params.locale,
       gridRadius: 2,
     }),
-    fetchWikipediaNearFamous({
-      latitude: params.center.latitude,
-      longitude: params.center.longitude,
-      radiusKm: 7,
-      lang: "en",
-    }),
     params.locale === "tr"
       ? fetchWikipediaNearFamous({
           latitude: params.center.latitude,
           longitude: params.center.longitude,
-          radiusKm: 7,
+          radiusKm: 5,
           lang: "tr",
         })
       : Promise.resolve([]),
+    fetchWikipediaNearFamous({
+      latitude: params.center.latitude,
+      longitude: params.center.longitude,
+      radiusKm: 5,
+      lang: "en",
+      includeTrLangLinks: params.locale === "tr",
+    }),
   ]);
 
   const wikiPlaces = convertWikiPages({
-    pages: [...wikiEn, ...wikiTr],
+    pages: params.locale === "tr" ? [...wikiTr, ...wikiEn] : wikiEn,
     fallbackCity: params.cityName,
     locale: params.locale,
     centerAnchor: {
       latitude: params.center.latitude,
       longitude: params.center.longitude,
-      maxKm: 7.5,
+      maxKm: 5.5,
     },
-  }).slice(0, 48);
+  }).slice(0, 40);
 
   const merged = deduplicatePlaces([...wikiPlaces, ...tileRes.places], false);
   return {
@@ -639,14 +744,25 @@ export async function discoverRoutePlaces(params: {
     const wave = wikiCities.slice(i, i + 2);
     const results = await Promise.all(
       wave.map(async (c) => {
-        const enPages = await fetchWikipediaNearFamous({
-          latitude: c.latitude,
-          longitude: c.longitude,
-          radiusKm: 10,
-          lang: "en",
-        });
+        const [trPages, enPages] = await Promise.all([
+          params.locale === "tr"
+            ? fetchWikipediaNearFamous({
+                latitude: c.latitude,
+                longitude: c.longitude,
+                radiusKm: 10,
+                lang: "tr",
+              })
+            : Promise.resolve([]),
+          fetchWikipediaNearFamous({
+            latitude: c.latitude,
+            longitude: c.longitude,
+            radiusKm: 10,
+            lang: "en",
+            includeTrLangLinks: params.locale === "tr",
+          }),
+        ]);
         return convertWikiPages({
-          pages: enPages,
+          pages: params.locale === "tr" ? [...trPages, ...enPages] : enPages,
           fallbackCity: c.name,
           locale: params.locale,
           centerAnchor: { latitude: c.latitude, longitude: c.longitude, maxKm: 14 },

@@ -111,7 +111,8 @@ function tilePixelToLatLon(
 
 // ============================================================================
 // STRICT QUALITY-GATED TRAVEL WHITELIST
-// Zero schools, universities, stadiums, hamams, pocket parks, minor busts/memorials, malls, or chain fast-food!
+// Zero corner markets/bakkals, obscure restaurants/cafes, minor statues/busts,
+// tiny neighborhood parks, schools, hospitals, malls, or chain fast-food!
 // ============================================================================
 const SUBCLASS_CATEGORY_MAP: Record<string, { cat: CategoryId; score: number }> = {
   // Gezilecek Yerler / Sights, Historic Architecture & Squares
@@ -119,7 +120,7 @@ const SUBCLASS_CATEGORY_MAP: Record<string, { cat: CategoryId; score: number }> 
   castle: { cat: "must_see", score: 20 },
   monastery: { cat: "must_see", score: 19 },
   monument: { cat: "must_see", score: 15 },
-  memorial: { cat: "must_see", score: 13 },
+  memorial: { cat: "must_see", score: 12 },
   ruins: { cat: "must_see", score: 19 },
   archaeological_site: { cat: "must_see", score: 19 },
   fort: { cat: "must_see", score: 18 },
@@ -143,9 +144,9 @@ const SUBCLASS_CATEGORY_MAP: Record<string, { cat: CategoryId; score: number }> 
   tower: { cat: "must_see", score: 16 },
   // Müzeler / Museums & Cultural Centers
   museum: { cat: "museum", score: 19 },
-  gallery: { cat: "museum", score: 15 },
-  art_gallery: { cat: "museum", score: 16 },
-  arts_centre: { cat: "museum", score: 15 },
+  gallery: { cat: "museum", score: 14 },
+  art_gallery: { cat: "museum", score: 15 },
+  arts_centre: { cat: "museum", score: 14 },
   // Seyir Noktaları / Viewpoints & Iconic Urban Parks
   viewpoint: { cat: "viewpoint", score: 17 },
   waterfall: { cat: "viewpoint", score: 20 },
@@ -153,72 +154,168 @@ const SUBCLASS_CATEGORY_MAP: Record<string, { cat: CategoryId; score: number }> 
   park: { cat: "viewpoint", score: 14 },
   garden: { cat: "viewpoint", score: 14 },
   botanical_garden: { cat: "viewpoint", score: 17 },
-  // Restoranlar / Restaurants & Local Specialties
+  // Restoranlar / Standout Restaurants & Culinary Institutions (strictly rank-gated!)
   restaurant: { cat: "eat", score: 12 },
-  bakery: { cat: "eat", score: 11 },
   pastry: { cat: "eat", score: 12 },
-  confectionery: { cat: "eat", score: 11 },
-  ice_cream: { cat: "eat", score: 11 },
   biergarten: { cat: "eat", score: 14 },
-  deli: { cat: "eat", score: 11 },
-  // Kafe & Bar / Cafés, Historic Pubs & Breweries
+  // Kafe & Bar / Standout Cafés, Historic Pubs & Breweries (strictly rank-gated!)
   cafe: { cat: "drink", score: 12 },
   bar: { cat: "drink", score: 11 },
   pub: { cat: "drink", score: 13 },
   winery: { cat: "drink", score: 16 },
   brewery: { cat: "drink", score: 16 },
-  // Alışveriş & Pazarlar / Historic Markets & Craft
-  marketplace: { cat: "shopping", score: 17 },
-  books: { cat: "shopping", score: 12 },
+  // Alışveriş & Pazarlar / Historic Bazaars & Landmark Markets (NEVER corner markets/bakkals or generic bookstores!)
+  marketplace: { cat: "shopping", score: 16 },
   antiques: { cat: "shopping", score: 13 },
 };
 
 const CLASS_FALLBACK_MAP: Record<string, { cat: CategoryId; score: number }> = {
   museum: { cat: "museum", score: 17 },
-  art_gallery: { cat: "museum", score: 15 },
+  art_gallery: { cat: "museum", score: 14 },
   castle: { cat: "must_see", score: 19 },
   attraction: { cat: "must_see", score: 13 },
 };
 
-// Unicode-safe Turkish + English non-travel & low-value noise filter
+// Unicode-safe Turkish + English + German non-travel, corner-shop & low-value noise filter
 const BANNED_NAME_PATTERN =
-  /(lisesi|lise\b|ilkokul|ortaokul|üniversite|universite|fakülte|fakulte|stadyum|stadion|stadium|hastane|hospital|poliklinik|eczane|pharmacy|otopark|parking|belediyesi|kaymakamlık|valilik|adliye|karakol|jandarma|cezaevi|mezarlık|mezarlığı|cemetery|otogar|havalimanı|airport|organize sanayi|sanayi sitesi|\batm\b|\bbank\b|bankası|hamam|hamamı|kaplıca|bathhouse|sauna|\bspa\b|masaj|massage|düğün salonu|halı saha|spor salonu|spor kompleksi|yüzme havuzu|alışveriş merkezi|\bavm\b|süpermarket|supermarket|migros|carrefour|\bbim\b|a101|\bşok\b|\blidl\b|\baldi\b|\btesco\b|mcdonald|burger king|\bkfc\b|starbucks|domino|pizza hut|büstü|büst\b|çocuk parkı|oyun parkı|köpek parkı|kaykay parkı|dinlenme parkı|dinlenme tesisi|park alanı|piknik alanı|mesire|playground|dog park|skate park|pocket park|muhtarlık|taksi durağı|benzin|akaryakıt|petrol|shell|opet|\bbp\b|pansiyon|motel\b|hostel\b)/i;
+  /(lisesi|lise\b|ilkokul|ortaokul|üniversite|universite|fakülte|fakulte|stadyum|stadion|stadium|hastane|hospital|poliklinik|eczane|pharmacy|otopark|parking|belediyesi|kaymakamlık|valilik|adliye|karakol|jandarma|cezaevi|mezarlık|mezarlığı|cemetery|otogar|havalimanı|airport|organize sanayi|sanayi sitesi|\batm\b|\bbank\b|bankası|hamam|hamamı|kaplıca|bathhouse|sauna|\bspa\b|masaj|massage|düğün salonu|halı saha|spor salonu|spor kompleksi|yüzme havuzu|alışveriş merkezi|\bavm\b|süpermarket|supermarket|hipermarket|mini market|minimarket|gıda market|tekel|bakkal|bakkaliye|büfe\b|büfesi|manav\b|kasap\b|şarküteri|kuruyemiş|kırtasiye|nalbur|berber|kuaför|terzi\b|emlak\b|mobilya|perde\b|tesisat|optik\b|veteriner|diş kliniği|kargo\b|sigorta\b|migros|carrefour|\bbim\b|a101|\bşok\b|\blidl\b|\baldi\b|\btesco\b|\brewe\b|\bedeka\b|\bnetto\b|\bpenny\b|\bkaufland\b|dm-drogerie|rossmann|mcdonald|burger king|\bkfc\b|popeyes|subway\b|wendy|starbucks|domino|pizza hut|little caesars|simit sarayı|kahve dünyası|espressolab|gloria jean|costa coffee|caffè nero|çiğ köfte|çiğköfte|kıraathane|çay ocağı|nargile|internet kafe|oyun salonu|iddaa|büstü|büst\b|heykeli|heykel\b|\bstatue\b|sculpture\b|anıtı\b|çeşmesi|çeşme\b|\bcesme\b|sebili|türbesi|türbe\b|sok\.|sokağı|sokak\b|caddesi|cadde\b|bulvarı|bulvar\b|mahallesi|sosyal tesis|fabrikası|factory|sunset spot|photo spot|selfie spot|view of the|rainbow stairs|restourant|hotel\b|otel\b|terrace\b|köşesi\b|\bcamp\b|camping|kampı\b|kamp alanı|stugby|lodge\b|resort\b|cabin\b|cabins\b|bungalov|çocuk parkı|oyun parkı|köpek parkı|kaykay parkı|dinlenme parkı|dinlenme tesisi|park alanı|piknik alanı|mesire|playground|dog park|skate park|pocket park|muhtarlık|taksi durağı|benzin|akaryakıt|petrol|shell|opet|\bbp\b|pansiyon|motel\b|hostel\b|apart\b|oto yıkama|oto servis|lastikçi)/i;
+
+const BARE_MONARCH_OR_PERSON_PATTERN =
+  /^(I{1,3}|IV|V|VI{0,3}|IX|X)\.\s+[A-ZÇĞİÖŞÜa-zçğıöşü]+$/;
+
+const MUSEUM_REQUIRED_KEYWORD_PATTERN =
+  /(müze|müzesi|museum|galeri|gallery|kunsthalle|pinakothek|palais|saray|sarayı|modern|salt\b|louvre|prado|hermitage|uffizi|rijksmuseum|tate\b|moma\b|guggenheim|pompidou|albertina|belvedere|topkapı|pera\b|sergi|koleksiyon|köşk|köşkü|kasrı)/i;
+
+const NON_LATIN_SCRIPT_PATTERN =
+  /[\u0600-\u06FF\u0750-\u077F\u0590-\u05FF\u0400-\u04FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0E00-\u0E7F\u0900-\u097F]/;
+
+function pickLocalizedTileName(
+  props: Record<string, unknown>,
+  locale: Locale
+): string | null {
+  const candidates =
+    locale === "tr"
+      ? [props["name:tr"], props.name, props["name:latin"], props["name:en"]]
+      : [props["name:en"], props["name:latin"], props.name];
+
+  for (const c of candidates) {
+    if (typeof c !== "string") continue;
+    const trimmed = c.trim();
+    if (trimmed.length < 2) continue;
+    // Never leak Arabic / Cyrillic / CJK-only OSM labels into TR or EN UI!
+    if (NON_LATIN_SCRIPT_PATTERN.test(trimmed)) continue;
+    return trimmed;
+  }
+  return null;
+}
 
 const ICONIC_PARK_PATTERN =
-  /(national park|milli park|tabiat parkı|botanical|botanik|arboretum|central park|hyde park|vondelpark|regent'?s park|kensington gardens|st\.? james'?s park|retiro|tiergarten|luxembourg|tuileries|buttes-chaumont|gülhane|yıldız parkı|emirgan|sempione|villa borghese|vigeland|frogner|djurgården|stadtpark|prater|margaret island|kalemegdan|park güell|ueno|yoyogi|stanley park|golden gate park|griffith park|chapultepec|kew gardens|tivoli|englischer garten|bois de boulogne|parc de la tête|parc monceau|phoenix park|hollywood bowl|high line|battersea|greenwich park|hampstead heath|richmond park)/i;
+  /(national park|milli park|tabiat parkı|botanical|botanik|arboretum|central park|hyde park|vondelpark|regent'?s park|kensington gardens|st\.? james'?s park|retiro|tiergarten|luxembourg|tuileries|buttes-chaumont|gülhane|yıldız parkı|emirgan|sempione|villa borghese|vigeland|frogner|djurgården|stadtpark|prater|margaret island|kalemegdan|park güell|ueno|yoyogi|stanley park|golden gate park|griffith park|chapultepec|kew gardens|tivoli|englischer garten|bois de boulogne|parc de la tête|parc monceau|phoenix park|hollywood bowl|high line|battersea|greenwich park|hampstead heath|richmond park|schlossgarten|hofgarten|rheinpark|rosensteinpark|killesberg)/i;
+
+const FAMOUS_MARKET_PATTERN =
+  /(çarşı|çarşısı|kapalıçarşı|mısır çarşısı|bedesten|arasta|hanı\b|bazaar|grand bazaar|spice bazaar|market hall|markthalle|mercat\b|mercato|marché|food hall|hallerne|noordermarkt|albert cuyp|naschmarkt|viktualienmarkt|boqueria|borough market|camden market|portobello|fleamarket|flea market|antikacılar|sahaflar|kitapçılar|pasajı|galerisi)/i;
 
 const GENERIC_LOCAL_MONUMENT_PATTERN =
-  /(şehitler|şehitlik|atatürk anıtı|atatürk heykeli|cumhuriyet anıtı|kurtuluş anıtı|war memorial|memorial bench|plaque|stele|cross|crucifix|wayside)/i;
+  /(şehitler|şehitlik|atatürk anıtı|atatürk heykeli|cumhuriyet anıtı|kurtuluş anıtı|heykeli|heykel\b|büstü|büst\b|statue|war memorial|memorial bench|plaque|stele|cross|crucifix|wayside|çeşme)/i;
+
+const STATUE_OR_MINOR_ART_PATTERN =
+  /(heykeli|heykel\b|büstü|büst\b|statue|sculpture|bust of|monument|anıtı|anıt\b|çeşmesi|çeşme\b|fountain|plaque|rölyef|atölye\b|çerçeve|matbaa|reklam)/i;
 
 function passesQualityGate(
   sub: string,
   cls: string,
   name: string,
-  rank: unknown
+  rank: unknown,
+  locale: Locale
 ): boolean {
   if (name.length > 62) return false;
   if (BANNED_NAME_PATTERN.test(name)) return false;
+  if (BARE_MONARCH_OR_PERSON_PATTERN.test(name)) return false;
+
+  // In Turkish mode, reject raw unlocalized English crowd-tagged OSM names like "Tombs Museum"
+  if (
+    locale === "tr" &&
+    /\b(tombs museum|museum of|view of|sunset spot|stairs|gecidi)\b/i.test(name)
+  ) {
+    return false;
+  }
 
   const numRank = typeof rank === "number" ? rank : 99;
 
-  // Parks & Gardens: ONLY accept genuinely iconic / major parks (e.g. Central Park, Vondelpark, Hyde Park, National/Botanical Parks)
+  // NEVER allow generic neighborhood "X Market" / "Y Grocery" / "Z Mini Market"!
+  if (/\bmarket\b/i.test(name) && !FAMOUS_MARKET_PATTERN.test(name)) {
+    return false;
+  }
+
+  // Parks & Gardens: ONLY accept genuinely iconic / major parks
   if (sub === "park" || cls === "park") {
     if (ICONIC_PARK_PATTERN.test(name)) return true;
-    // OpenMapTiles assigns rank 1..3 only to major metropolitan landmarks/parks
-    return numRank <= 3;
+    return numRank <= 1;
   }
 
   if (sub === "garden") {
-    if (ICONIC_PARK_PATTERN.test(name) || /botanik|botanical|royal|palace|saray|imperial|castle|kale/i.test(name)) {
+    if (
+      ICONIC_PARK_PATTERN.test(name) ||
+      /botanik|botanical|royal|palace|saray|imperial|castle|kale|schloss/i.test(name)
+    ) {
       return true;
     }
-    return numRank <= 4;
+    return numRank <= 2;
   }
 
-  // Monuments & Memorials: skip trivial neighborhood plaques/busts
+  // Museums & Galleries: NEVER accept statues, busts, or bare person names like "Yaşar Kemal"!
+  if (
+    sub === "museum" ||
+    cls === "museum" ||
+    sub === "gallery" ||
+    sub === "art_gallery" ||
+    cls === "art_gallery" ||
+    sub === "arts_centre"
+  ) {
+    if (STATUE_OR_MINOR_ART_PATTERN.test(name)) return false;
+    if (!MUSEUM_REQUIRED_KEYWORD_PATTERN.test(name)) return false;
+    if (sub === "museum" || cls === "museum") {
+      return numRank <= 8;
+    }
+    // Galleries & arts centres must be genuinely prominent
+    return numRank <= 3;
+  }
+
+  // Monuments & Memorials: skip trivial neighborhood plaques/busts/statues
   if (sub === "monument" || cls === "monument" || sub === "memorial") {
     if (GENERIC_LOCAL_MONUMENT_PATTERN.test(name)) return false;
-    return sub === "memorial" ? numRank <= 4 : numRank <= 9;
+    return sub === "memorial" ? numRank <= 2 : numRank <= 3;
+  }
+
+  // Markets & Shopping: ONLY historic bazaars, market halls, or rank 1-2 landmarks (ZERO bakkals!)
+  if (sub === "marketplace") {
+    if (FAMOUS_MARKET_PATTERN.test(name)) return true;
+    return numRank <= 2;
+  }
+  if (sub === "antiques") {
+    return numRank <= 2 && /antika|antique|çarşı|pasaj/i.test(name);
+  }
+
+  // Restaurants, Cafes, Bars, Pubs: ULTRA-STRICT prominence gate so unknown corner shops NEVER flood the list!
+  if (
+    sub === "restaurant" ||
+    sub === "pastry" ||
+    sub === "biergarten" ||
+    sub === "cafe" ||
+    sub === "bar" ||
+    sub === "pub"
+  ) {
+    // Reject obvious low-value neighborhood eateries / generic kebab & fast-food stalls
+    if (
+      /(döner|tantuni|kokoreç|midye|kumpir|waffle|tostçu|çorbacı|pideci|lahmacun|pilavcı|börek|poğaça|pastanesi|fırını|ekmek|kebap salonu|ocakbaşı|cafe & bistro|kafe\b|pub & grill|imbiss|dönerhaus|pizzeria|kebab|fast food|takeaway|bäckerei|backwerk)/i.test(
+        name
+      ) &&
+      numRank > 1
+    ) {
+      return false;
+    }
+    // Only allow rank 1 standout dining/cafe institutions from vector tiles
+    return numRank <= 1;
   }
 
   // Religious / Worship buildings: ONLY accept prominent historic cathedrals, churches, mosques, basilicas & synagogues
@@ -233,7 +330,7 @@ function passesQualityGate(
       return false;
     }
     return (
-      numRank <= 7 ||
+      numRank <= 4 ||
       /(cathedral|dom\b|münster|kirche|kerk|basilica|bazilika|abbey|manastır|ulu cami|sultan|selimiye|süleymaniye|ayasofya|yeni cami|fatih cami|ortaköy|kocatepe|synagog|sinagog|st\.\s|sint-|saint-|san\s|santa\s)/i.test(
         name
       )
@@ -244,14 +341,15 @@ function passesQualityGate(
     if (/su kulesi|water tower|cell tower|radio|telekom|baz istasyonu/i.test(name)) {
       return false;
     }
-    return numRank <= 10 || /kulesi|tower|galata|eiffel|bell|clock|saat/i.test(name);
+    return numRank <= 6 || /kulesi|tower|galata|eiffel|bell|clock|saat/i.test(name);
   }
 
-  // Generic historic tag: require decent prominence or meaningful landmark word
-  if (sub === "historic") {
+  // Generic historic / attraction tag: require strong prominence or meaningful landmark word
+  if (sub === "historic" || sub === "attraction" || cls === "attraction") {
+    if (STATUE_OR_MINOR_ART_PATTERN.test(name)) return false;
     return (
-      numRank <= 9 ||
-      /(kale|saray|köprü|medrese|manastır|kilise|cami|bazilika|tiyatro|antik|kapı|surlar|hanı|çarşı|bedesten|castle|palace|abbey|cathedral|basilica|citadel|fortress|gate|bridge|theater|theatre|amphitheatre|forum|agora)/i.test(
+      numRank <= 4 ||
+      /(kale|saray|köprü|medrese|manastır|kilise|cami|bazilika|tiyatro|antik|kapı|surlar|hanı|çarşı|bedesten|sarnıcı|kulesi|castle|palace|abbey|cathedral|basilica|citadel|fortress|gate|bridge|theater|theatre|amphitheatre|forum|agora|cistern|schloss|burg\b)/i.test(
         name
       )
     );
@@ -416,13 +514,10 @@ async function fetchVectorTile(
     .replace("{y}", String(tile.y));
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
     const res = await fetch(url, {
-      signal: controller.signal,
+      signal: AbortSignal.timeout(4500),
       headers: { "User-Agent": USER_AGENT },
     });
-    clearTimeout(timer);
     if (!res.ok) return null;
 
     let buf: Buffer = Buffer.from(await res.arrayBuffer());
@@ -572,14 +667,8 @@ export async function fetchAndDecodePoiTile(
   for (let i = 0; i < poiLayer.length; i++) {
     const feat = poiLayer.feature(i);
     const props = feat.properties;
-    const rawName = (
-      (locale === "tr" ? props["name:tr"] : props["name:en"]) ||
-      props.name ||
-      props["name:latin"]
-    ) as string | undefined;
-
-    const name = rawName?.trim();
-    if (!name || name.length < 2) continue;
+    const name = pickLocalizedTileName(props, locale);
+    if (!name) continue;
 
     const geom = feat.loadGeometry();
     const pt = geom[0]?.[0];
@@ -611,7 +700,7 @@ export async function fetchAndDecodePoiTile(
 
     const matched = SUBCLASS_CATEGORY_MAP[sub] ?? CLASS_FALLBACK_MAP[cls];
     if (!matched) continue;
-    if (!passesQualityGate(sub, cls, name, props.rank)) continue;
+    if (!passesQualityGate(sub, cls, name, props.rank, locale)) continue;
 
     const rankBonus =
       typeof props.rank === "number"
@@ -664,91 +753,9 @@ export async function harvestCityFromVectorTiles(params: {
     }
   }
 
-  const regionalZ9Tiles: { z: number; x: number; y: number }[] = [];
-  for (let dx = -1; dx <= 1; dx++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      regionalZ9Tiles.push({ z: 9, x: cTile9.x + dx, y: cTile9.y + dy });
-    }
-  }
-
-  // Wave 1: Core city z14 tiles + Regional z9 town discovery in parallel!
-  const [coreDecoded, settlements] = await Promise.all([
-    Promise.all(
-      coreTiles.map((t) => fetchAndDecodePoiTile(template, t, locale, cityName))
-    ),
-    discoverSettlementsFromZ9Tiles(template, regionalZ9Tiles, locale),
-  ]);
-
-  // Adaptive regional radius:
-  // - Dense megacities (like Amsterdam/Paris/Istanbul with >= 220 core POIs) keep a crisp metro radius (<= 22 km)
-  //   so Amsterdam doesn't pull in Rotterdam or Breda!
-  // - Regional cities/provinces (like Erzurum, Antalya, Trabzon) expand up to 105 km to cover the ENTIRE province!
-  const coreRawCount = coreDecoded.reduce((acc, d) => acc + d.places.length, 0);
-  const isDenseMetro = coreRawCount >= 260;
-  const maxRegionalKm = isDenseMetro ? 22 : 105;
-
-  // Pick up to 16 surrounding provincial towns across 8 compass sectors
-  const sectorBuckets: Array<Array<DiscoveredSettlement & { distKm: number }>> =
-    Array.from({ length: 8 }, () => []);
-
-  for (const s of settlements) {
-    if (s.name.toLowerCase() === cityName.toLowerCase()) continue;
-    const distKm = fastDistKm(
-      center.latitude,
-      center.longitude,
-      s.latitude,
-      s.longitude
-    );
-    if (distKm < 9 || distKm > maxRegionalKm) continue;
-    const angle = Math.atan2(
-      s.latitude - center.latitude,
-      s.longitude - center.longitude
-    );
-    const sector = Math.floor(((angle + Math.PI) / (2 * Math.PI)) * 8) % 8;
-    sectorBuckets[sector].push({ ...s, distKm });
-  }
-
-  for (const bucket of sectorBuckets) {
-    bucket.sort((a, b) => {
-      const scoreA =
-        (a.kind === "city" ? 25 : a.kind === "town" ? 18 : 10) -
-        a.rank * 0.8 -
-        a.distKm * 0.08;
-      const scoreB =
-        (b.kind === "city" ? 25 : b.kind === "town" ? 18 : 10) -
-        b.rank * 0.8 -
-        b.distKm * 0.08;
-      return scoreB - scoreA;
-    });
-  }
-
-  const coreKeySet = new Set(coreTiles.map((t) => `${t.x}:${t.y}`));
-  const regionalZ14Targets: Array<{
-    tile: { z: number; x: number; y: number };
-    label: string;
-  }> = [];
-
-  for (let pass = 0; pass < 3 && regionalZ14Targets.length < 18; pass++) {
-    for (const bucket of sectorBuckets) {
-      const s = bucket[pass];
-      if (!s) continue;
-      const t = latLonToTile(s.latitude, s.longitude, 14);
-      const key = `${t.x}:${t.y}`;
-      if (coreKeySet.has(key)) continue;
-      coreKeySet.add(key);
-      regionalZ14Targets.push({
-        tile: t,
-        label: `${s.name}, ${cityName}`,
-      });
-      if (regionalZ14Targets.length >= 18) break;
-    }
-  }
-
-  // Wave 2: Harvest surrounding provincial town z14 tiles in ONE parallel burst (~180ms!)
-  const regionalDecoded = await Promise.all(
-    regionalZ14Targets.map(({ tile, label }) =>
-      fetchAndDecodePoiTile(template, tile, locale, label)
-    )
+  // Wave 1: Core city 5x5 z14 tiles (~12.5 km x 12.5 km tourist core)
+  const coreDecoded = await Promise.all(
+    coreTiles.map((t) => fetchAndDecodePoiTile(template, t, locale, cityName))
   );
 
   // Deduplicate transit hubs from core city
@@ -765,11 +772,118 @@ export async function harvestCityFromVectorTiles(params: {
     if (transitHubs.length >= 90) break;
   }
 
-  const corePlaces: VerifiedPlace[] = [];
-  for (const d of coreDecoded) corePlaces.push(...d.places);
+  const rawCorePlaces: Array<{ place: VerifiedPlace; distKm: number }> = [];
+  for (const d of coreDecoded) {
+    for (const p of d.places) {
+      const distKm = fastDistKm(center.latitude, center.longitude, p.latitude, p.longitude);
+      if (distKm <= 8.5) {
+        rawCorePlaces.push({ place: p, distKm });
+      }
+    }
+  }
 
+  // For dense historic cities (>= 14 OSM landmarks within 3.6 km), keep OSM pins tightly inside
+  // the central tourist core (<= 3.6 km, and <= 2.4 km for eateries/cafes/shopping) so outer
+  // residential tiles (Şişli, Kağıthane, inland Üsküdar, Zeytinburnu) never pollute the map!
+  const nearCoreCount = rawCorePlaces.filter((r) => r.distKm <= 3.6).length;
+  const isDenseMetropolis = nearCoreCount >= 14;
+  const corePlaces: VerifiedPlace[] = [];
+  for (const { place: p, distKm } of rawCorePlaces) {
+    if (isDenseMetropolis) {
+      if (
+        (p.category === "eat" || p.category === "drink" || p.category === "shopping") &&
+        distKm > 2.4
+      ) {
+        continue;
+      }
+      if (distKm > 3.6) {
+        continue;
+      }
+    }
+    corePlaces.push(p);
+  }
+
+  // ONLY expand regionally if this is a genuinely sparse rural town/region (< 18 core POIs),
+  // NEVER pull outer suburbs (Silivri, Başakşehir, Tuzla, etc.) into a metropolis!
   const regionalPlaces: VerifiedPlace[] = [];
-  for (const d of regionalDecoded) regionalPlaces.push(...d.places);
+  if (corePlaces.length < 18) {
+    const regionalZ9Tiles: { z: number; x: number; y: number }[] = [];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        regionalZ9Tiles.push({ z: 9, x: cTile9.x + dx, y: cTile9.y + dy });
+      }
+    }
+
+    const settlements = await discoverSettlementsFromZ9Tiles(
+      template,
+      regionalZ9Tiles,
+      locale
+    );
+
+    const maxRegionalKm = 42;
+    const sectorBuckets: Array<Array<DiscoveredSettlement & { distKm: number }>> =
+      Array.from({ length: 8 }, () => []);
+
+    for (const s of settlements) {
+      if (s.name.toLowerCase() === cityName.toLowerCase()) continue;
+      const distKm = fastDistKm(
+        center.latitude,
+        center.longitude,
+        s.latitude,
+        s.longitude
+      );
+      if (distKm < 9 || distKm > maxRegionalKm) continue;
+      const angle = Math.atan2(
+        s.latitude - center.latitude,
+        s.longitude - center.longitude
+      );
+      const sector = Math.floor(((angle + Math.PI) / (2 * Math.PI)) * 8) % 8;
+      sectorBuckets[sector].push({ ...s, distKm });
+    }
+
+    for (const bucket of sectorBuckets) {
+      bucket.sort((a, b) => {
+        const scoreA =
+          (a.kind === "city" ? 25 : a.kind === "town" ? 18 : 10) -
+          a.rank * 0.8 -
+          a.distKm * 0.12;
+        const scoreB =
+          (b.kind === "city" ? 25 : b.kind === "town" ? 18 : 10) -
+          b.rank * 0.8 -
+          b.distKm * 0.12;
+        return scoreB - scoreA;
+      });
+    }
+
+    const coreKeySet = new Set(coreTiles.map((t) => `${t.x}:${t.y}`));
+    const regionalZ14Targets: Array<{
+      tile: { z: number; x: number; y: number };
+      label: string;
+    }> = [];
+
+    for (let pass = 0; pass < 2 && regionalZ14Targets.length < 10; pass++) {
+      for (const bucket of sectorBuckets) {
+        const s = bucket[pass];
+        if (!s) continue;
+        const t = latLonToTile(s.latitude, s.longitude, 14);
+        const key = `${t.x}:${t.y}`;
+        if (coreKeySet.has(key)) continue;
+        coreKeySet.add(key);
+        regionalZ14Targets.push({
+          tile: t,
+          label: `${s.name}, ${cityName}`,
+        });
+        if (regionalZ14Targets.length >= 10) break;
+      }
+    }
+
+    const regionalDecoded = await Promise.all(
+      regionalZ14Targets.map(({ tile, label }) =>
+        fetchAndDecodePoiTile(template, tile, locale, label)
+      )
+    );
+    for (const d of regionalDecoded) regionalPlaces.push(...d.places);
+  }
 
   corePlaces.sort((a, b) => {
     const distA = fastDistKm(center.latitude, center.longitude, a.latitude, a.longitude);
@@ -814,41 +928,42 @@ export async function harvestCityFromVectorTiles(params: {
   };
 
   // Strict Iconic-First Curation for City Mode:
-  // Target ~65-105 genuinely worth-visiting places (NOT 500 random corner cafes & bakeries!)
-  // Regional provincial towns (>10 km out) ONLY include genuine heritage (castles, ruins, waterfalls, museums, viewpoints)!
+  // Quality over quantity: only genuinely high-signal landmarks, museums, viewpoints & top eateries!
   pushUnique(
     corePlaces,
     {
-      must_see: 26,
-      eat: 18,
-      drink: 16,
-      viewpoint: 14,
-      museum: 20,
-      shopping: 12,
+      must_see: 18,
+      eat: 10,
+      drink: 8,
+      viewpoint: 10,
+      museum: 14,
+      shopping: 6,
     },
     1800
   );
 
-  const regionalHeritageOnly = regionalPlaces.filter(
-    (p) =>
-      p.category === "must_see" ||
-      p.category === "museum" ||
-      p.category === "viewpoint" ||
-      (p.notabilityScore ?? 0) >= 16
-  );
+  if (regionalPlaces.length > 0) {
+    const regionalHeritageOnly = regionalPlaces.filter(
+      (p) =>
+        (p.category === "must_see" ||
+          p.category === "museum" ||
+          p.category === "viewpoint") &&
+        (p.notabilityScore ?? 0) >= 18
+    );
 
-  pushUnique(
-    regionalHeritageOnly,
-    {
-      must_see: 20,
-      eat: 4,
-      drink: 3,
-      viewpoint: 16,
-      museum: 12,
-      shopping: 4,
-    },
-    900
-  );
+    pushUnique(
+      regionalHeritageOnly,
+      {
+        must_see: 10,
+        eat: 0,
+        drink: 0,
+        viewpoint: 8,
+        museum: 6,
+        shopping: 0,
+      },
+      900
+    );
+  }
 
   return { places, transitHubs };
 }

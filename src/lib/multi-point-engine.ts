@@ -64,6 +64,10 @@ const inflightStagePools = new Map<
 const wikiRichCache = new Map<string, { expiresAt: number; pages: WikiRichEntry[] }>();
 const intercityLegCache = new Map<string, CachedOsrmPair>();
 const inflightIntercityLegs = new Map<string, Promise<RawOsrmRoute | null>>();
+const primaryRoadCache = new Map<
+  string,
+  { expiresAt: number; routes: RawOsrmRoute[] }
+>();
 const cityChainRouteCache = new Map<string, CachedOsrmPair>();
 const inflightCityChains = new Map<string, Promise<RawOsrmRoute | null>>();
 
@@ -154,15 +158,36 @@ interface WikiRichEntry {
   extract?: string;
   pageviews?: Record<string, number | null>;
   coordinates?: Array<{ lat: number; lon: number }>;
+  langlinks?: Array<{ lang: string; "*": string }>;
+  sourceLang?: "tr" | "en";
 }
 
 const WIKI_NOISE_REGEX =
-  /(station|railway|metro|tram|airport|aerodrome|havalimanı|havaalanı|otogar|school|high school|academy|university|college|lisesi|lise\b|ilkokul|ortaokul|üniversite|universite|fakülte|fakulte|okul|kolej|enstitü|hospital|clinic|medical|hastane|tıp merkezi|football|soccer|basketball|volleyball|stadium|arena|stadyum|stadion|spor salonu|spor kulübü|belediyespor|election|seçim|municipality|borough|province|prefecture|district|canton|county|department|commune|neighbourhood|neighborhood|quarter of|suburb of|village in|town in|city in|belediyesi|belediye\b|kaymakamlık|valilik|ilçesi|mahallesi|beldesi|eyalet|vilayet|sancak|company|corporation|stock exchange|defunct|former|murder|attack|bombing|massacre|disaster|earthquake|fire of|battle of|siege of|treaty of|crash|accident|facia|faciası|kazası|patlaması|yangını|depremi|muharebesi|muharebe\b|savaşı|savaşları|kuşatması|isyanı|antlaşması|katliamı|saldırısı|suikastı|prison|jail|cezaevi|cemetery|burial ground|mezarlık|mezarlığı|embassy|consulate|ministry|adliye|karakol|kışla|office building|residential|motorway|highway|autobahn|junction|interchange|power plant|santral|barajı|\briver\b|nehri|ırmağı|\bçayı\b|\bderesi\b|ovası|havzası|radio station|television|newspaper|alışveriş merkezi|büstü|çocuk parkı|oyun parkı|painting by|oil on canvas|novel by|film\b)/i;
+  /(station|railway|metro|tram|airport|aerodrome|havalimanı|havaalanı|otogar|school|high school|academy|university|college|lisesi|lise\b|ilkokul|ortaokul|üniversite|universite|fakülte|fakulte|okul|kolej|enstitü|hospital|clinic|medical|hastane|tıp merkezi|football|soccer|basketball|volleyball|stadium|arena|stadyum|stadion|spor salonu|spor kulübü|belediyespor|election|seçim|municipality|borough|province|prefecture|district|canton|county|department|commune|neighbourhood|neighborhood|quarter of|suburb of|village in|town in|city in|locality in|settlement in|hamlet in|small locality|tätort|småort|unincorporated|census-designated|yerleşim yeri|köyü\b|\bköy\b|\bcamp\b|camping|kamp alanı|stugby|caravan|belediyesi|belediye\b|kaymakamlık|valilik|ilçesi|mahallesi|beldesi|\bsemt\b|\bsemti\b|eyalet|vilayet|sancak|metropolitan area|büyükşehir|geographical region|coğrafi bölge|macroregion|traditional region|historical region|tarihi bölge|\bbölgesi\b|\bfylke\b|\blandskap\b|\blandsdel\b|(?:kuzey|güney|doğu|batı|orta|northern|southern|eastern|western|central)\s+(?:norveç|norway|isveç|sweden|finlandiya|finland|almanya|germany|fransa|france|italya|italy|ispanya|spain|türkiye|turkey|anadolu|anatolia|avrupa|europe|iskandinav|scandinavia|britanya|britain|ingiltere|england|iskoçya|scotland|irlanda|ireland|yunanistan|greece|japonya|japan|rusya|russia|polonya|poland|avusturya|austria|isviçre|switzerland)|konstantinopolis|constantinople|byzantium|bizantion|imparatorlu|empire\b|başkenti|former capital|capital of|historical city|tarihi şehir|tarihi kent|sultanate|kingdom of|republic of|duchy of|patriarchate|archdiocese|mountain range|mountains of|dağları\b|sıradağ|\balps\b|\balpler\b|national park|millî park|milli park|nature reserve|naturreservat|tabiat parkı|tabiat koruma|biosphere reserve|wilderness|archipelago|takımada|peninsula|yarımada|plateau\b|platosu\b|tundra\b|glacier\b|buzulu\b|\bfjord\b|fiyordu|fiyort\b|gulf of|körfezi\b|\bhaliç\b|golden horn|\bbosphorus\b|boğazı\b|marmara denizi|sea of |denizi\b|strait of|prens adaları|princes' islands|former palace|demolished|yıkılmış|company|corporation|stock exchange|defunct|former|murder|attack|bombing|massacre|disaster|earthquake|fire of|battle of|siege of|treaty of|crash|accident|facia|faciası|kazası|patlaması|yangını|depremi|muharebesi|muharebe\b|savaşı|savaşları|kuşatması|isyanı|antlaşması|katliamı|saldırısı|suikastı|prison|jail|cezaevi|cemetery|burial ground|mezarlık|mezarlığı|embassy|consulate|ministry|adliye|karakol|kışla|office building|residential|motorway|highway|autobahn|junction|interchange|power plant|santral|barajı|\briver\b|nehri|ırmağı|\bçayı\b|\bderesi\b|ovası|havzası|radio station|television|newspaper|alışveriş merkezi|büstü|büst\b|heykeli|heykel\b|\bstatue\b|sculpture\b|anıtı\b|çeşmesi|çeşme\b|sebili|türbesi|mescidi|mescit\b|çocuk parkı|oyun parkı|painting by|oil on canvas|novel by|film\b|iş hanı|iş merkezi|rezidans|iskelesi\b)/i;
+
+/**
+ * Detects coarse macro-geography Wikipedia coordinates (e.g. 65.0000, 14.0000 for Scandinavian Mountains
+ * or 69.6667, 19.0000 for Northern Norway) that point to vast regions/mountain ranges/open sea
+ * rather than visitable street-level landmarks.
+ */
+function isCoarseMacroCoordinate(lat: number, lon: number): boolean {
+  const latHalf = Math.abs(lat * 2 - Math.round(lat * 2)) < 0.0005;
+  const lonHalf = Math.abs(lon * 2 - Math.round(lon * 2)) < 0.0005;
+  const latMinute = Math.abs(lat * 60 - Math.round(lat * 60)) < 0.003;
+  const lonMinute = Math.abs(lon * 60 - Math.round(lon * 60)) < 0.003;
+  // Exact 0.5°/1.0° on both axes (e.g. 65.0, 14.0) OR exact degree-minute on both + exact 0.5° on one axis (e.g. 69°40'N 19°00'E)
+  return (latHalf && lonHalf) || (latMinute && lonMinute && (latHalf || lonHalf));
+}
 
 function classifyHeritageCategory(title: string, textBody: string): CategoryId {
   const text = `${title} ${textBody}`.toLowerCase();
+  const isStatueOrPark =
+    /(heykel|büst|statue|sculpture|fountain|çeşme|park\b|parkı|square|meydan)/i.test(
+      text
+    );
   if (
-    /\b(museum|gallery|kunsthalle|pinakothek|müze|müzesi|galeri|arkeoloji müzesi|etnografya)\b/.test(
+    !isStatueOrPark &&
+    /\b(museum|art gallery|gallery of art|kunsthalle|pinakothek|müze|müzesi|sanat galerisi|arkeoloji müzesi|etnografya)\b/.test(
       text
     )
   ) {
@@ -253,6 +278,11 @@ function buildActionableTip(
       combined
     );
 
+  const isBuilding =
+    /(kilise|cami|katedral|saray|kale|hisar|müze|medrese|manastır|hanı|bazilika|sinagog|kule|kulesi|köşk|kasrı|tiyatro|opera|church|cathedral|mosque|palace|castle|fortress|museum|abbey|monastery|tower|basilica|synagogue|theatre|hall|kirke|dom\b|schloss|burg\b)/i.test(
+      combined
+    );
+
   if (locale === "tr") {
     if (isAncient) {
       return "Antik tiyatro, ana sütunlu cadde ve taş işçiliği detaylarını rahat gezmek için yürüyüş ayakkabısı tercih et.";
@@ -269,7 +299,9 @@ function buildActionableTip(
       case "shopping":
         return "Tarihi avlu ve pasaj içindeki yerel zanaat atölyelerini, baharat ve yöresel ürün tezgahlarını keşfet.";
       default:
-        return "Yapının hem dış mimari cephesini hem de avlu/iç mekan detaylarını görerek bir sonraki durağa yürüyerek bağlan.";
+        return isBuilding
+          ? "Yapının dış mimari cephesini ve iç mekan detaylarını görerek bir sonraki durağa yürüyerek bağlan."
+          : "Gündüz ışığında çevreyi keşfedip yürüyüş hattından bir sonraki durağa geç.";
     }
   }
 
@@ -288,7 +320,9 @@ function buildActionableTip(
     case "shopping":
       return "Browse independent local craft stalls and traditional regional delicacies inside the market.";
     default:
-      return "Take time for both the exterior architecture and inner courtyard before walking to the next stop.";
+      return isBuilding
+        ? "Take time for both the exterior architecture and interior details before walking to the next stop."
+        : "Explore the surroundings in clear daylight before continuing to the next stop.";
   }
 }
 
@@ -297,10 +331,11 @@ async function fetchWikipediaRichNear(params: {
   longitude: number;
   radiusKm: number;
   lang: "tr" | "en";
+  includeTrLangLinks?: boolean;
 }): Promise<WikiRichEntry[]> {
-  const { latitude, longitude, radiusKm, lang } = params;
+  const { latitude, longitude, radiusKm, lang, includeTrLangLinks = false } = params;
   const clampedRadius = Math.max(4, Math.min(95, Math.round(radiusKm)));
-  const cKey = `${lang}:${latitude.toFixed(2)}:${longitude.toFixed(2)}:${clampedRadius}`;
+  const cKey = `${lang}:${includeTrLangLinks ? "lltr:" : ""}${latitude.toFixed(2)}:${longitude.toFixed(2)}:${clampedRadius}`;
   const cached = wikiRichCache.get(cKey);
   if (cached && Date.now() < cached.expiresAt) return cached.pages;
 
@@ -317,13 +352,22 @@ async function fetchWikipediaRichNear(params: {
     `nearcoord:${clampedRadius}km,${latitude.toFixed(4)},${longitude.toFixed(4)} ${keywords}`
   );
   url.searchParams.set("gsrlimit", "45");
-  url.searchParams.set("prop", "coordinates|description|info|pageviews|extracts");
+  url.searchParams.set(
+    "prop",
+    includeTrLangLinks
+      ? "coordinates|description|info|pageviews|extracts|langlinks"
+      : "coordinates|description|info|pageviews|extracts"
+  );
   url.searchParams.set("colimit", "max");
   url.searchParams.set("pvipdays", "3");
   url.searchParams.set("exintro", "1");
   url.searchParams.set("explaintext", "1");
   url.searchParams.set("exsentences", "2");
   url.searchParams.set("exlimit", "max");
+  if (includeTrLangLinks) {
+    url.searchParams.set("lllang", "tr");
+    url.searchParams.set("lllimit", "max");
+  }
   url.searchParams.set("format", "json");
 
   const controller = new AbortController();
@@ -338,7 +382,10 @@ async function fetchWikipediaRichNear(params: {
     const data = (await res.json()) as {
       query?: { pages?: Record<string, WikiRichEntry> };
     };
-    const pages = data.query?.pages ? Object.values(data.query.pages) : [];
+    const pages = (data.query?.pages ? Object.values(data.query.pages) : []).map((p) => ({
+      ...p,
+      sourceLang: lang,
+    }));
     putBounded(wikiRichCache, cKey, { expiresAt: Date.now() + 60 * 60_000, pages }, 350);
     return pages;
   } catch {
@@ -348,15 +395,76 @@ async function fetchWikipediaRichNear(params: {
   }
 }
 
-function computeWikiFameScore(page: WikiRichEntry): number {
-  const views = Object.values(page.pageviews ?? {}).reduce<number>(
+function getRichViews(page: WikiRichEntry): number {
+  return Object.values(page.pageviews ?? {}).reduce<number>(
     (acc, v) => acc + (typeof v === "number" ? v : 0),
     0
   );
+}
+
+function computeWikiFameScore(page: WikiRichEntry): number {
+  const views = getRichViews(page);
   const len = page.length ?? 0;
   const rawPop = views * 4.5 + Math.round(len / 65);
   const fameBonus = Math.min(28, Math.max(4, Math.floor(Math.log2(Math.max(12, rawPop)) * 2.35)));
   return 22 + fameBonus;
+}
+
+function buildLocalizedWikiFallbackNote(
+  category: CategoryId,
+  cityLabel: string,
+  locale: Locale
+): string {
+  const isCorridor = cityLabel.includes("–") || cityLabel.includes(" - ");
+  if (locale === "tr") {
+    if (isCorridor) {
+      switch (category) {
+        case "museum":
+          return `${cityLabel} güzergâhı üzerinde öne çıkan doğrulanmış müze ve kültür durağı.`;
+        case "viewpoint":
+          return `${cityLabel} güzergâhı boyunca panoramik manzara sunan doğrulanmış seyir noktası.`;
+        case "shopping":
+          return `${cityLabel} güzergâhı üzerindeki tarihi çarşı ve yerel kültür durağı.`;
+        case "eat":
+          return `${cityLabel} güzergâhı üzerinde yöresel lezzetler sunan seçkin gastronomi durağı.`;
+        case "drink":
+          return `${cityLabel} güzergâhında kısa mola vermek için öne çıkan yerel durak.`;
+        default:
+          return `${cityLabel} güzergâhı üzerinde tarihsel ve kültürel önemiyle öne çıkan miras durağı.`;
+      }
+    }
+    switch (category) {
+      case "museum":
+        return `${cityLabel} tarihini, sanatını ve kültürel koleksiyonlarını bir araya getiren öne çıkan müze.`;
+      case "viewpoint":
+        return `${cityLabel} panoramasını ve çevresini en net açıdan izleyebileceğin popüler seyir noktası.`;
+      case "shopping":
+        return `${cityLabel} yerel kültürünü ve geleneksel dokusunu yaşatan tarihi çarşı ve pazar noktası.`;
+      case "eat":
+        return `${cityLabel} yöresel mutfağını deneyimleyebileceğin seçkin gastronomi durağı.`;
+      case "drink":
+        return `${cityLabel} şehir yürüyüşü arasında mola vermek için öne çıkan yerel durak.`;
+      default:
+        return `${cityLabel} merkezinde tarihsel ve mimari önemiyle öne çıkan miras noktası.`;
+    }
+  }
+  if (isCorridor) {
+    return `Verified regional highlight along the ${cityLabel} route.`;
+  }
+  switch (category) {
+    case "museum":
+      return `Standout museum preserving the art, archaeology, and cultural history of ${cityLabel}.`;
+    case "viewpoint":
+      return `Popular viewpoint framing panoramic vistas across ${cityLabel}.`;
+    case "shopping":
+      return `Historic market and local shopping landmark in ${cityLabel}.`;
+    case "eat":
+      return `Well-regarded local culinary stop in ${cityLabel}.`;
+    case "drink":
+      return `Notable café or local gathering spot in ${cityLabel}.`;
+    default:
+      return `Notable historic and architectural landmark in ${cityLabel}.`;
+  }
 }
 
 function wikiPagesToVerifiedPlaces(params: {
@@ -369,27 +477,45 @@ function wikiPagesToVerifiedPlaces(params: {
 }): VerifiedPlace[] {
   const { pages, cityLabel, locale, anchorLat, anchorLng, maxDistKm } = params;
   const cityLower = cityLabel.toLowerCase();
-  const sorted = [...pages].sort((a, b) => computeWikiFameScore(b) - computeWikiFameScore(a));
+  // Native locale pages first so TR articles always win over EN equivalents in TR mode!
+  const sorted = [...pages].sort((a, b) => {
+    const aNative = a.sourceLang === locale ? 1 : 0;
+    const bNative = b.sourceLang === locale ? 1 : 0;
+    if (aNative !== bNative) return bNative - aNative;
+    return computeWikiFameScore(b) - computeWikiFameScore(a);
+  });
   const out: VerifiedPlace[] = [];
 
   for (const page of sorted) {
     const coord = page.coordinates?.[0];
     if (!coord) continue;
-    if (page.length !== undefined && page.length < 1100) continue;
+    if (isCoarseMacroCoordinate(coord.lat, coord.lon)) continue;
+    const views = getRichViews(page);
+    const len = page.length ?? 0;
+    // Real fame floor: reject obscure 0-view stubs!
+    if (len < 2000 && views < 12) continue;
+    if (views < 5 && len < 5500) continue;
 
-    const title = page.title.trim();
+    const rawTitle = page.title.trim();
+    const trLinkedTitle =
+      locale === "tr" && page.sourceLang === "en"
+        ? page.langlinks?.find((l) => l.lang === "tr")?.["*"]?.trim()
+        : undefined;
+    const title = (trLinkedTitle || rawTitle).replace(/\s*\([^)]*\)\s*$/, "").trim();
     const titleLower = title.toLowerCase();
+    const rawTitleLower = rawTitle.toLowerCase();
     const body = `${page.description ?? ""} ${page.extract ?? ""}`;
 
     if (
       title.length < 3 ||
       /^\d{4}\b/.test(title) ||
       /^(list of|timeline of|history of|geography of|economy of|demographics of|culture of)/i.test(
-        title
+        rawTitle
       ) ||
       titleLower === cityLower ||
+      rawTitleLower === cityLower ||
       titleLower.startsWith(`${cityLower},`) ||
-      WIKI_NOISE_REGEX.test(`${title} ${ page.description ?? "" }`)
+      WIKI_NOISE_REGEX.test(`${rawTitle} ${title} ${page.description ?? ""}`)
     ) {
       continue;
     }
@@ -397,22 +523,34 @@ function wikiPagesToVerifiedPlaces(params: {
     const dist = fastDistKm(anchorLat, anchorLng, coord.lat, coord.lon);
     if (dist > maxDistKm) continue;
 
-    const category = classifyHeritageCategory(title, body);
     const fameScore = computeWikiFameScore(page);
     const isRuins = /(antik|ören|ruins|archaeolog|acropolis|akropol|höyük|kervansaray|manastır)/i.test(
-      `${title} ${body}`
+      `${rawTitle} ${title} ${body}`
     );
+    const totalScore = fameScore + (isRuins ? 5 : 0);
+
+    // If a native-locale place already exists within 150m, boost its fame score and skip foreign duplicate!
+    const existingNearby = out.find(
+      (u) => fastDistKm(u.latitude, u.longitude, coord.lat, coord.lon) < 0.15
+    );
+    if (existingNearby) {
+      if ((existingNearby.notabilityScore ?? 0) < totalScore) {
+        existingNearby.notabilityScore = totalScore;
+      }
+      continue;
+    }
+
+    const category = classifyHeritageCategory(`${rawTitle} ${title}`, body);
+    const copyMatchesLocale = !page.sourceLang || page.sourceLang === locale;
 
     const editorialNote =
-      cleanWikiExtract(page.extract, page.description) ??
-      (locale === "tr"
-        ? `${cityLabel} çevresinde tarihi ve kültürel önemiyle öne çıkan miras noktası.`
-        : `Notable historic and cultural landmark near ${cityLabel}.`);
+      (copyMatchesLocale ? cleanWikiExtract(page.extract, page.description) : null) ??
+      buildLocalizedWikiFallbackNote(category, cityLabel, locale);
 
-    const tip = buildActionableTip(category, title, body, locale);
+    const tip = buildActionableTip(category, `${rawTitle} ${title}`, body, locale);
 
     out.push({
-      id: `mp-wiki-${page.pageid}`,
+      id: `mp-wiki-${page.sourceLang ?? locale}-${page.pageid}`,
       name: title,
       category,
       editorialNote,
@@ -421,13 +559,13 @@ function wikiPagesToVerifiedPlaces(params: {
       city: cityLabel,
       latitude: coord.lat,
       longitude: coord.lon,
-      notabilityScore: fameScore + (isRuins ? 5 : 0),
+      notabilityScore: totalScore,
       visitMinutes: defaultVisitMinutesFor(category, isRuins),
       verifiedBy: "wikipedia",
     });
   }
 
-  return out;
+  return out.sort((a, b) => (b.notabilityScore ?? 0) - (a.notabilityScore ?? 0));
 }
 
 // ============================================================================
@@ -486,7 +624,13 @@ async function harvestStageGuidePool(params: {
 
     const [decodedTiles, wikiEn, wikiTr] = await Promise.all([
       Promise.all(tiles.map((t) => fetchAndDecodePoiTile(template, t, locale, name))),
-      fetchWikipediaRichNear({ latitude, longitude, radiusKm: wikiRadiusKm, lang: "en" }),
+      fetchWikipediaRichNear({
+        latitude,
+        longitude,
+        radiusKm: wikiRadiusKm,
+        lang: "en",
+        includeTrLangLinks: locale === "tr",
+      }),
       locale === "tr"
         ? fetchWikipediaRichNear({ latitude, longitude, radiusKm: wikiRadiusKm, lang: "tr" })
         : Promise.resolve([]),
@@ -510,6 +654,13 @@ async function harvestStageGuidePool(params: {
       for (const p of d.places) {
         const distFromCenter = fastDistKm(latitude, longitude, p.latitude, p.longitude);
         if (distFromCenter > (isStandalone ? 2.8 : 4.8)) continue;
+        // For rural/standalone heritage stops, NEVER pull random rank-1 village diners, campsites, or corner shops!
+        if (
+          isStandalone &&
+          (p.category === "eat" || p.category === "drink" || p.category === "shopping")
+        ) {
+          continue;
+        }
         tilePlaces.push({
           ...p,
           city: name,
@@ -636,7 +787,22 @@ async function discoverLegWorld(params: {
   const { from, to, allMandatoryStops, mode, locale } = params;
   const straightKm = haversineKm(from.latitude, from.longitude, to.latitude, to.longitude);
 
-  const osrmRoutes = await queryOsrmProfile([from, to], "driving", true, true, 9500);
+  const primarySig = `${from.latitude.toFixed(4)},${from.longitude.toFixed(4)}->${to.latitude.toFixed(4)},${to.longitude.toFixed(4)}`;
+  const cachedPrimary = primaryRoadCache.get(primarySig);
+  let osrmRoutes: RawOsrmRoute[];
+  if (cachedPrimary && Date.now() < cachedPrimary.expiresAt) {
+    osrmRoutes = cachedPrimary.routes;
+  } else {
+    osrmRoutes = await queryOsrmProfile([from, to], "driving", true, true, 9500);
+    if (osrmRoutes.length > 0) {
+      putBounded(
+        primaryRoadCache,
+        primarySig,
+        { expiresAt: Date.now() + 30 * 60_000, routes: osrmRoutes },
+        180
+      );
+    }
+  }
   if (osrmRoutes.length === 0) return null;
 
   const primaryRoad = osrmRoutes[0];
@@ -660,27 +826,28 @@ async function discoverLegWorld(params: {
     if (lng > maxLng) maxLng = lng;
   }
 
-  const padKm = Math.max(45, Math.min(220, straightKm * 0.34));
+  const padKm = Math.max(55, Math.min(280, straightKm * 0.34));
   const avgLat = (minLat + maxLat) * 0.5;
   const cosLat = Math.max(0.25, Math.cos((avgLat * Math.PI) / 180));
   const padLat = padKm / 111.32;
   const padLng = padLat / cosLat;
 
-  const discZoom = straightKm > 1400 ? 7 : straightKm > 380 ? 8 : 9;
-  const tl = latLonToTile(Math.min(80, maxLat + padLat), Math.max(-179, minLng - padLng), discZoom);
-  const br = latLonToTile(Math.max(-80, minLat - padLat), Math.min(179, maxLng + padLng), discZoom);
-
-  const rawTiles: { z: number; x: number; y: number }[] = [];
-  for (let x = tl.x; x <= br.x; x++) {
-    for (let y = tl.y; y <= br.y; y++) {
-      rawTiles.push({ z: discZoom, x, y });
-    }
+  // Use z9 up to 550 km, z8 up to 1400 km, and fall back to z7 ONLY if the rectangular grid would exceed 56 tiles
+  // (NEVER drop/skip tiles inside the corridor, which previously skipped Trondheim's z8 tile at high latitudes!)
+  let discZoom = straightKm > 1400 ? 7 : straightKm > 550 ? 8 : 9;
+  let tl = latLonToTile(Math.min(80, maxLat + padLat), Math.max(-179, minLng - padLng), discZoom);
+  let br = latLonToTile(Math.max(-80, minLat - padLat), Math.min(179, maxLng + padLng), discZoom);
+  while (discZoom > 6 && (br.x - tl.x + 1) * (br.y - tl.y + 1) > 64) {
+    discZoom -= 1;
+    tl = latLonToTile(Math.min(80, maxLat + padLat), Math.max(-179, minLng - padLng), discZoom);
+    br = latLonToTile(Math.max(-80, minLat - padLat), Math.min(179, maxLng + padLng), discZoom);
   }
 
-  let tiles = rawTiles;
-  if (tiles.length > 40) {
-    const tStep = tiles.length / 40;
-    tiles = Array.from({ length: 40 }, (_, i) => tiles[Math.floor(i * tStep)]);
+  const tiles: { z: number; x: number; y: number }[] = [];
+  for (let x = tl.x; x <= br.x; x++) {
+    for (let y = tl.y; y <= br.y; y++) {
+      tiles.push({ z: discZoom, x, y });
+    }
   }
 
   const settlements = await discoverSettlementsFromZ9Tiles(template, tiles, locale);
@@ -695,8 +862,15 @@ async function discoverLegWorld(params: {
   const uy = (by - ay) / abLen;
 
   const mandatoryNames = new Set(allMandatoryStops.map((s) => s.name.toLowerCase()));
-  const minEndpointBufferKm = Math.max(24, Math.min(42, straightKm * 0.16));
-  const maxCorridorLateralKm = Math.max(48, Math.min(210, straightKm * 0.34));
+  // Mode-aware endpoint buffer so nearby iconic cities (e.g. Düsseldorf 24km from Duisburg) are NEVER deleted in Detailed/Wander!
+  const minEndpointBufferKm =
+    mode === "direct"
+      ? Math.max(20, Math.min(34, straightKm * 0.1))
+      : mode === "detailed"
+      ? Math.max(12, Math.min(20, straightKm * 0.055))
+      : Math.max(8, Math.min(14, straightKm * 0.04));
+  const chordMargin = mode === "direct" ? 0.06 : mode === "detailed" ? 0.03 : 0.02;
+  const maxCorridorLateralKm = Math.max(65, Math.min(280, straightKm * 0.36));
 
   const majorCities: CandidateStageNode[] = [];
   const mediumCities: CandidateStageNode[] = [];
@@ -715,12 +889,16 @@ async function discoverLegWorld(params: {
     const px = s.longitude * cosLat * 111.32;
     const py = s.latitude * 111.32;
     const chordT = ((px - ax) * ux + (py - ay) * uy) / abLen;
-    if (chordT < 0.06 || chordT > 0.94) continue;
+    if (chordT < chordMargin || chordT > 1 - chordMargin) continue;
 
     const signedLateralKm = (px - ax) * -uy + (py - ay) * ux;
     const rm = roadIndex.query(s.latitude, s.longitude);
     const distToPrimaryKm = rm.distanceKm < 900 ? rm.distanceKm : Math.abs(signedLateralKm);
-    if (distToPrimaryKm > maxCorridorLateralKm) continue;
+    const isMajorCand = s.kind === "city" && s.rank <= 9;
+    const lateralLimit = isMajorCand
+      ? maxCorridorLateralKm
+      : Math.min(180, maxCorridorLateralKm);
+    if (distToPrimaryKm > lateralLimit) continue;
 
     const alongT = rm.distanceKm < 900 ? rm.progress : chordT;
 
@@ -731,16 +909,17 @@ async function discoverLegWorld(params: {
       alongT,
     });
 
-    // Major Cities: OpenMapTiles assigns rank 2..9 to major cities like Amsterdam, Frankfurt, Dortmund, Cologne, Düsseldorf, Bursa, Antalya!
+    // Major Cities: OpenMapTiles assigns class="city" & rank 2..9 to major/regional cities
+    // (Düsseldorf, Köln, Bonn, Wiesbaden, Mainz, Frankfurt, Mannheim, Heidelberg, Karlsruhe, Leverkusen, etc.)
     const isMajor = s.kind === "city" && s.rank <= 9;
     const isMedium =
       !isMajor &&
-      ((s.kind === "city" && s.rank <= 12) || (s.kind === "town" && s.rank <= 9));
+      ((s.kind === "city" && s.rank <= 13) || (s.kind === "town" && s.rank <= 10));
 
     if (!isMajor && !isMedium) continue;
 
     const fameScore =
-      (s.kind === "city" ? 46 : 28) + Math.max(0, (12 - s.rank) * 3.2);
+      (s.kind === "city" ? 64 : 42) + Math.max(0, (12 - s.rank) * 3.5);
 
     const node: CandidateStageNode = {
       id: `city-${sLower.replace(/[^a-z0-9]+/g, "-")}-${Math.round(s.latitude * 10)}`,
@@ -759,7 +938,7 @@ async function discoverLegWorld(params: {
     else mediumCities.push(node);
   }
 
-  // Deduplicate nearby settlements within 22 km keeping higher fameScore
+  // Mode-aware deduplication: keep neighboring iconic cities (e.g. Mainz & Wiesbaden 9km apart, Leverkusen & Köln 12km apart, Mannheim & Heidelberg 18km apart)!
   const dedupNodes = (list: CandidateStageNode[], minSepKm: number): CandidateStageNode[] => {
     const sorted = [...list].sort((a, b) => b.fameScore - a.fameScore);
     const out: CandidateStageNode[] = [];
@@ -776,15 +955,18 @@ async function discoverLegWorld(params: {
     return out.sort((a, b) => a.alongT - b.alongT);
   };
 
-  const cleanMajor = dedupNodes(majorCities, 28);
+  const majorMinSep = mode === "direct" ? 26 : mode === "detailed" ? 9 : 6;
+  const mediumMinSep = mode === "direct" ? 22 : mode === "detailed" ? 9 : 6;
+
+  const cleanMajor = dedupNodes(majorCities, majorMinSep);
   const cleanMedium = dedupNodes(
     mediumCities.filter(
       (m) =>
         !cleanMajor.some(
-          (maj) => fastDistKm(maj.latitude, maj.longitude, m.latitude, m.longitude) < 24
+          (maj) => fastDistKm(maj.latitude, maj.longitude, m.latitude, m.longitude) < mediumMinSep
         )
     ),
-    20
+    mediumMinSep
   );
 
   // Pick left/right highway-shaping pivots (~16-55 km off primary road near middle of leg) for Direct Mode alternatives
@@ -863,6 +1045,7 @@ async function discoverLegWorld(params: {
           longitude: anc.longitude,
           radiusKm: anc.radiusKm,
           lang: "en",
+          includeTrLangLinks: locale === "tr",
         }),
         locale === "tr"
           ? fetchWikipediaRichNear({
@@ -886,11 +1069,11 @@ async function discoverLegWorld(params: {
       maxDistKm: straightKm * 0.72 + 45,
     });
 
-    const minFameForStandalone = mode === "detailed" ? 36 : 27;
+    const minFameForStandalone = mode === "detailed" ? 44 : 40;
     const maxRoadDistForStandalone =
       mode === "detailed"
-        ? Math.min(42, Math.max(22, straightKm * 0.16))
-        : Math.min(85, Math.max(36, straightKm * 0.28));
+        ? Math.min(35, Math.max(18, straightKm * 0.12))
+        : Math.min(55, Math.max(24, straightKm * 0.16));
 
     const allKnownCities = [...allMandatoryStops, ...cleanMajor, ...cleanMedium];
 
@@ -919,8 +1102,8 @@ async function discoverLegWorld(params: {
         role: "standalone",
         latitude: wp.latitude,
         longitude: wp.longitude,
-        rank: 4,
-        fameScore: (wp.notabilityScore ?? 30) + 6,
+        rank: 5,
+        fameScore: Math.min(54, (wp.notabilityScore ?? 30) + 2),
         alongT: rm.distanceKm < 900 ? rm.progress : chordT,
         distToPrimaryKm,
         signedLateralKm,
@@ -929,7 +1112,7 @@ async function discoverLegWorld(params: {
     }
   }
 
-  const cleanGems = dedupNodes(standaloneGems, 18).slice(0, 14);
+  const cleanGems = dedupNodes(standaloneGems, 24).slice(0, 6);
 
   return {
     from,
@@ -969,71 +1152,167 @@ function selectProgressiveBandNodes(params: {
   pool: CandidateStageNode[];
   targetCount: number;
   flankBias: "center" | "left" | "right" | "s_curve";
+  mode: CorridorStyle;
   penalizeIds: Set<string>;
   from: GeocodedLocation;
   to: GeocodedLocation;
 }): CandidateStageNode[] {
-  const { pool, targetCount, flankBias, penalizeIds, from, to } = params;
+  const { pool, targetCount, flankBias, mode, penalizeIds, from, to } = params;
   if (pool.length === 0 || targetCount <= 0) return [];
 
+  const isWander = mode === "wander";
+  const minGapKm = isWander ? 7 : 12;
+  const straightKm = Math.max(
+    1,
+    fastDistKm(from.latitude, from.longitude, to.latitude, to.longitude)
+  );
+
+  // Filter pool by flank bias for dedicated West/North or East/South alternatives
+  const eligible = pool.filter((cand) => {
+    if (flankBias === "left") return cand.signedLateralKm <= 16;
+    if (flankBias === "right") return cand.signedLateralKm >= -16;
+    return true;
+  });
+  const activePool = eligible.length >= Math.min(3, targetCount) ? eligible : pool;
+
   const chosen: CandidateStageNode[] = [];
-  const bandWidth = 0.84 / targetCount;
+  const chosenIds = new Set<string>();
 
-  for (let b = 0; b < targetCount; b++) {
-    const tMin = 0.08 + b * bandWidth;
-    const tMax = tMin + bandWidth + 0.04;
+  const canAdd = (cand: CandidateStageNode): boolean => {
+    if (chosenIds.has(cand.id)) return false;
+    return !chosen.some(
+      (c) => fastDistKm(c.latitude, c.longitude, cand.latitude, cand.longitude) < minGapKm
+    );
+  };
 
-    const candidates = pool.filter((cand) => {
-      if (cand.alongT < tMin || cand.alongT > tMax) return false;
-      if (flankBias === "left" && cand.signedLateralKm > 14) return false;
-      if (flankBias === "right" && cand.signedLateralKm < -14) return false;
-      return true;
-    });
+  // PASS 1: In Wander (`s_curve`) & Detailed (`center`), capture high-prominence cities
+  // the route passes right over/beside so we NEVER skip Düsseldorf, Leverkusen, Köln, Bonn, Mainz, Wiesbaden, Heidelberg!
+  if (flankBias === "s_curve" || flankBias === "center") {
+    const onCorridorKm = isWander ? 20 : 20;
+    const onCorridorCap = Math.min(
+      targetCount,
+      Math.max(2, Math.ceil(targetCount * (isWander ? 0.72 : 0.6)))
+    );
+    const onCorridorCities = activePool
+      .filter(
+        (c) =>
+          (c.role === "major_city" || (isWander && c.role === "medium_city")) &&
+          c.distToPrimaryKm <= onCorridorKm
+      )
+      .sort((a, b) => {
+        // Strongly reward cities literally right on the corridor (<= 14km) like Düsseldorf, Leverkusen, Köln, Wiesbaden, Mainz!
+        const sA = a.fameScore - a.distToPrimaryKm * 0.95 + (a.distToPrimaryKm <= 12 ? 12 : 0);
+        const sB = b.fameScore - b.distToPrimaryKm * 0.95 + (b.distToPrimaryKm <= 12 ? 12 : 0);
+        return sB - sA;
+      });
 
-    const scored = candidates
-      .map((cand) => {
-        let s = cand.fameScore;
-        if (penalizeIds.has(cand.id)) s -= 18;
-
-        if (flankBias === "center") {
-          s -= cand.distToPrimaryKm * 0.42;
-        } else if (flankBias === "left") {
-          s += Math.min(18, Math.max(0, -cand.signedLateralKm * 0.35)) - cand.distToPrimaryKm * 0.14;
-        } else if (flankBias === "right") {
-          s += Math.min(18, Math.max(0, cand.signedLateralKm * 0.35)) - cand.distToPrimaryKm * 0.14;
-        } else {
-          // Smooth S-curve: gentle preference for rich detours without harsh cross-highway jumps
-          const prevLat = chosen.length > 0 ? chosen[chosen.length - 1].signedLateralKm : 0;
-          const lateralJump = Math.abs(cand.signedLateralKm - prevLat);
-          s += Math.min(14, cand.distToPrimaryKm * 0.22) - Math.max(0, lateralJump - 35) * 0.45;
-        }
-
-        return { cand, s };
-      })
-      .sort((a, bItem) => bItem.s - a.s);
-
-    for (const { cand } of scored) {
-      const minNodeGapKm = targetCount >= 6 ? 14 : 20;
-      const prev = chosen[chosen.length - 1];
-      if (prev) {
-        if (cand.alongT <= prev.alongT + 0.025) continue;
-        if (fastDistKm(prev.latitude, prev.longitude, cand.latitude, cand.longitude) < minNodeGapKm) continue;
-        // Strict forward progress toward destination `to`: never move backward away from `to`!
-        const prevDistToEnd = fastDistKm(prev.latitude, prev.longitude, to.latitude, to.longitude);
-        const candDistToEnd = fastDistKm(cand.latitude, cand.longitude, to.latitude, to.longitude);
-        if (candDistToEnd > prevDistToEnd + 4) continue;
-      } else {
-        const startDistToEnd = fastDistKm(from.latitude, from.longitude, to.latitude, to.longitude);
-        const candDistToEnd = fastDistKm(cand.latitude, cand.longitude, to.latitude, to.longitude);
-        if (candDistToEnd > startDistToEnd + 14) continue;
-      }
-
-      chosen.push(cand);
-      break;
+    for (const c of onCorridorCities) {
+      if (chosen.length >= onCorridorCap) break;
+      if (!canAdd(c)) continue;
+      chosen.push(c);
+      chosenIds.add(c.id);
     }
   }
 
-  return chosen;
+  // PASS 2: Fill remaining slots up to targetCount with balanced corridor coverage + scenic flank sweep
+  while (chosen.length < targetCount) {
+    let bestCand: CandidateStageNode | null = null;
+    let bestScore = -Infinity;
+
+    for (const cand of activePool) {
+      if (!canAdd(cand)) continue;
+
+      let s = cand.fameScore;
+      // Strongly prefer real cities over minor standalone entries
+      if (cand.role === "major_city") s += 14;
+      else if (cand.role === "medium_city") s += 6;
+
+      if (penalizeIds.has(cand.id)) {
+        // Stronger penalty on left/right alternatives so each alternative takes a genuinely distinct corridor!
+        s -= flankBias === "left" || flankBias === "right" ? 34 : 18;
+      }
+
+      if (flankBias === "center") {
+        s -= cand.distToPrimaryKm * 0.36;
+      } else if (flankBias === "left") {
+        // Reward cities meaningfully on the left/west/north flank (10..70 km off center)
+        const flankDepth = Math.max(0, -cand.signedLateralKm);
+        s += Math.min(28, flankDepth * 0.65) - Math.max(0, flankDepth - 70) * 0.4;
+      } else if (flankBias === "right") {
+        const flankDepth = Math.max(0, cand.signedLateralKm);
+        s += Math.min(28, flankDepth * 0.65) - Math.max(0, flankDepth - 70) * 0.4;
+      } else {
+        // Grand Wander `s_curve`: actively reward scenic detours (12..65 km off highway) like Koblenz, Wiesbaden, Mainz, Heidelberg!
+        s +=
+          Math.min(20, cand.distToPrimaryKm * 0.38) -
+          Math.max(0, cand.distToPrimaryKm - 68) * 0.55;
+      }
+
+      // Gentle spacing bonus across the length of the leg so all thirds of the journey have rich stops
+      const nearbyAlong = chosen.filter(
+        (c) => Math.abs(c.alongT - cand.alongT) < (isWander ? 0.08 : 0.14)
+      ).length;
+      s -= nearbyAlong * (isWander ? 6 : 12);
+
+      if (s > bestScore) {
+        bestScore = s;
+        bestCand = cand;
+      }
+    }
+
+    if (!bestCand) break;
+    chosen.push(bestCand);
+    chosenIds.add(bestCand.id);
+  }
+
+  if (chosen.length <= 1) return chosen;
+
+  // PASS 3: Order with 2-Opt TSP fixed from `from` -> `to` for a smooth, zero-backtracking scenic curve!
+  type TspNode = { latitude: number; longitude: number; ref?: CandidateStageNode };
+  const orderWithTsp = (nodes: CandidateStageNode[]): CandidateStageNode[] => {
+    const seq: TspNode[] = [
+      { latitude: from.latitude, longitude: from.longitude },
+      ...nodes.map((ref) => ({ latitude: ref.latitude, longitude: ref.longitude, ref })),
+      { latitude: to.latitude, longitude: to.longitude },
+    ];
+    const opt = optimizeOrderTsp(seq, { fixStart: true, fixEnd: true });
+    return opt
+      .slice(1, -1)
+      .map((x) => x.ref)
+      .filter((x): x is CandidateStageNode => Boolean(x));
+  };
+
+  let ordered = orderWithTsp(chosen);
+
+  // Enforce reasonable detour ratio so scenic curves stay enjoyable and never zig-zag excessively
+  const maxChordRatio = isWander ? 1.68 : 1.42;
+  let guard = 0;
+  while (ordered.length > 2 && guard < 10) {
+    guard++;
+    const fullSeq = [from, ...ordered, to];
+    const len = pathLengthKm(fullSeq);
+    if (len <= straightKm * maxChordRatio) break;
+
+    let dropIdx = -1;
+    let bestSave = -1;
+    for (let i = 0; i < ordered.length; i++) {
+      const prev = i === 0 ? from : ordered[i - 1];
+      const next = i === ordered.length - 1 ? to : ordered[i + 1];
+      const save =
+        fastDistKm(prev.latitude, prev.longitude, ordered[i].latitude, ordered[i].longitude) +
+        fastDistKm(ordered[i].latitude, ordered[i].longitude, next.latitude, next.longitude) -
+        fastDistKm(prev.latitude, prev.longitude, next.latitude, next.longitude);
+      if (save > bestSave) {
+        bestSave = save;
+        dropIdx = i;
+      }
+    }
+    if (dropIdx === -1) break;
+    ordered.splice(dropIdx, 1);
+    ordered = orderWithTsp(ordered);
+  }
+
+  return ordered;
 }
 
 async function buildBlueprintsForMode(params: {
@@ -1059,13 +1338,13 @@ async function buildBlueprintsForMode(params: {
     const majorOnPolyline = (
       leg: LegWorld,
       coords: [number, number][],
-      maxOnRouteKm = 16.5,
+      maxOnRouteKm = 12,
       excludeIds?: Set<string>
     ): CandidateStageNode[] => {
       const idx = createRouteSpatialIndex(coords);
-      const maxPerLeg = Math.max(1, Math.min(4, Math.floor(leg.straightKm / 185) + 1));
+      const maxPerLeg = Math.max(1, Math.min(2, Math.floor(leg.straightKm / 220) + 1));
       const hits = leg.majorCities
-        .filter((c) => c.rank <= 7 && !excludeIds?.has(c.id))
+        .filter((c) => c.rank <= 5 && !excludeIds?.has(c.id))
         .map((c) => ({ c, m: idx.query(c.latitude, c.longitude) }))
         .filter(({ m }) => m.distanceKm <= maxOnRouteKm)
         .sort((a, b) => b.c.fameScore - a.c.fameScore)
@@ -1090,7 +1369,7 @@ async function buildBlueprintsForMode(params: {
 
     // Blueprint 1: Primary Shortest / Economical Direct Route
     const primaryLegPlans = legWorlds.map((leg) => ({
-      intermediateNodes: majorOnPolyline(leg, leg.primaryRoad.geometry.coordinates, 16.5),
+      intermediateNodes: majorOnPolyline(leg, leg.primaryRoad.geometry.coordinates, 12),
     }));
     const usedInPrimaryDirect = new Set(
       primaryLegPlans.flatMap((lp) => lp.intermediateNodes.map((n) => n.id))
@@ -1229,7 +1508,7 @@ async function buildBlueprintsForMode(params: {
   // MODE 2 ("detailed") & MODE 3 ("wander" — Geze Tozma)
   // Generates 3 genuinely distinct corridor alternatives!
   // ==========================================================================
-  const maxTotalIntermediate = mode === "detailed" ? 9 : 14;
+  const maxTotalIntermediate = mode === "detailed" ? 8 : 11;
   const usedAcrossAlts = new Set<string>();
 
   const specs: Array<{
@@ -1297,40 +1576,43 @@ async function buildBlueprintsForMode(params: {
       const rawTarget =
         mode === "detailed"
           ? leg.straightKm < 80
-            ? 1
-            : leg.straightKm < 230
             ? 2
-            : leg.straightKm < 550
+            : leg.straightKm < 210
             ? 4
-            : 5
+            : leg.straightKm < 550
+            ? 6
+            : 7
           : leg.straightKm < 80
-          ? 2
-          : leg.straightKm < 230
-          ? 4
+          ? 3
+          : leg.straightKm < 210
+          ? 5
           : leg.straightKm < 550
-          ? 7
-          : 9;
+          ? 9
+          : 10;
 
       const capForLeg = Math.max(
         1,
-        Math.min(rawTarget, Math.ceil(maxTotalIntermediate * Math.max(0.25, legShare)))
+        Math.min(rawTarget, Math.ceil(maxTotalIntermediate * Math.max(0.3, legShare)))
       );
 
       const maxLateralKm =
         mode === "detailed"
-          ? Math.min(58, Math.max(24, leg.straightKm * 0.2))
-          : Math.min(95, Math.max(38, leg.straightKm * 0.3));
+          ? Math.min(68, Math.max(28, leg.straightKm * 0.24))
+          : Math.min(115, Math.max(46, leg.straightKm * 0.34));
+      // Allow major parallel-corridor cities (e.g. Trondheim on E6 when primary is E45!) up to 250 km laterally!
+      const maxMajorLateralKm = Math.min(255, Math.max(maxLateralKm, leg.straightKm * 0.25));
 
       const pool = [
-        ...leg.majorCities,
-        ...leg.mediumCities,
-        ...leg.standaloneGems,
-      ].filter((c) => c.distToPrimaryKm <= maxLateralKm);
+        ...leg.majorCities.filter((c) => c.distToPrimaryKm <= maxMajorLateralKm),
+        ...leg.mediumCities.filter((c) => c.distToPrimaryKm <= maxLateralKm),
+        ...leg.standaloneGems.filter((c) => c.distToPrimaryKm <= maxLateralKm),
+      ];
 
       const picked = selectProgressiveBandNodes({
         pool,
         targetCount: capForLeg,
         flankBias: spec.flank,
+        mode,
         penalizeIds: usedAcrossAlts,
         from: leg.from,
         to: leg.to,
@@ -1777,18 +2059,22 @@ function sameCoord(a: [number, number], b: [number, number]): boolean {
 function lockSegmentEndpoints(
   coords: [number, number][],
   exactStart: [number, number],
-  exactEnd: [number, number]
+  exactEnd: [number, number],
+  maxSnapKm = 0.45
 ): [number, number][] {
   if (coords.length === 0) return [exactStart, exactEnd];
   const out = [...coords];
-  if (!sameCoord(out[0], exactStart)) {
+  const startGapKm = fastDistKm(out[0][1], out[0][0], exactStart[1], exactStart[0]);
+  if (!sameCoord(out[0], exactStart) && startGapKm <= maxSnapKm) {
     out.unshift(exactStart);
-  } else {
+  } else if (sameCoord(out[0], exactStart)) {
     out[0] = exactStart;
   }
-  if (!sameCoord(out[out.length - 1], exactEnd)) {
+  const lastPt = out[out.length - 1];
+  const endGapKm = fastDistKm(lastPt[1], lastPt[0], exactEnd[1], exactEnd[0]);
+  if (!sameCoord(lastPt, exactEnd) && endGapKm <= maxSnapKm) {
     out.push(exactEnd);
-  } else {
+  } else if (sameCoord(lastPt, exactEnd)) {
     out[out.length - 1] = exactEnd;
   }
   return out;
@@ -1836,7 +2122,7 @@ async function fetchCityChainOsrm(
 
   const task = (async () => {
     const pts = stops.map((s) => ({ latitude: s.latitude, longitude: s.longitude }));
-    const chunkSize = 18;
+    const chunkSize = 10;
     const chunks: Array<Array<{ latitude: number; longitude: number }>> = [];
     for (let i = 0; i < pts.length - 1; i += chunkSize - 1) {
       const slice = pts.slice(i, Math.min(pts.length, i + chunkSize));
@@ -1845,9 +2131,9 @@ async function fetchCityChainOsrm(
 
     const chunkRoutes = await Promise.all(
       chunks.map(async (chunk) => {
-        const footRes = await queryOsrmProfile(chunk, "foot", false, true, 4500);
+        const footRes = await queryOsrmProfile(chunk, "foot", false, true, 6500);
         if (footRes[0]) return footRes[0];
-        const driveRes = await queryOsrmProfile(chunk, "driving", false, true, 4500);
+        const driveRes = await queryOsrmProfile(chunk, "driving", false, true, 6500);
         return driveRes[0] ?? null;
       })
     );
@@ -1895,7 +2181,9 @@ async function buildCityStageSegments(params: {
   stageName: string;
   stops: VerifiedPlace[];
   transitHubs: TransitHub[];
+  allowOffStreetPrune?: boolean;
 }): Promise<{
+  validStops: VerifiedPlace[];
   segments: RouteSegment[];
   distanceKm: number;
   durationMinutes: number;
@@ -1911,7 +2199,7 @@ async function buildCityStageSegments(params: {
     }
   >;
 }> {
-  const { stageId, stageName, stops, transitHubs } = params;
+  const { stageId, stageName, stops, transitHubs, allowOffStreetPrune = true } = params;
   const arrivalTransitByStopIdx = new Map<
     number,
     {
@@ -1923,6 +2211,7 @@ async function buildCityStageSegments(params: {
   >();
   if (stops.length < 2) {
     return {
+      validStops: stops,
       segments: [],
       distanceKm: 0,
       durationMinutes: 0,
@@ -1934,6 +2223,46 @@ async function buildCityStageSegments(params: {
 
   const osrmRoute = await fetchCityChainOsrm(stops);
   const osrmLegs = osrmRoute?.legs ?? [];
+
+  // REAL STREET-SNAP VERIFICATION:
+  // If any in-city pin sits > 0.35 km off the nearest real street/footpath (e.g. in the sea/fjord/wilderness!),
+  // prune it and rebuild the clean street-connected city loop so ZERO lines ever shoot into water!
+  if (allowOffStreetPrune && osrmLegs.length === stops.length - 1) {
+    const offStreetIndices = new Set<number>();
+    const legEndpoint = (legIdx: number, atEnd: boolean): [number, number] | null => {
+      const steps = osrmLegs[legIdx]?.steps;
+      if (!steps || steps.length === 0) return null;
+      const coords = atEnd
+        ? steps[steps.length - 1]?.geometry?.coordinates
+        : steps[0]?.geometry?.coordinates;
+      if (!coords || coords.length === 0) return null;
+      return atEnd ? coords[coords.length - 1] : coords[0];
+    };
+
+    for (let idx = 0; idx < stops.length; idx++) {
+      const stop = stops[idx];
+      const pt =
+        idx < stops.length - 1
+          ? legEndpoint(idx, false) ?? legEndpoint(idx - 1, true)
+          : legEndpoint(idx - 1, true);
+      if (!pt) continue;
+      const snapDistKm = fastDistKm(stop.latitude, stop.longitude, pt[1], pt[0]);
+      if (snapDistKm > 0.35) {
+        offStreetIndices.add(idx);
+      }
+    }
+
+    if (offStreetIndices.size > 0 && stops.length - offStreetIndices.size >= 1) {
+      const cleanedStops = stops.filter((_, idx) => !offStreetIndices.has(idx));
+      return buildCityStageSegments({
+        stageId,
+        stageName,
+        stops: cleanedStops,
+        transitHubs,
+        allowOffStreetPrune: false,
+      });
+    }
+  }
 
   const findHubNear = (lat: number, lng: number, maxKm = 0.58) => {
     let best: TransitHub | null = null;
@@ -2104,7 +2433,7 @@ async function buildCityStageSegments(params: {
         ? simplifyDouglasPeucker(rawStepCoords, 0.00008, 220)
         : [exactA, exactB];
 
-    const lockedCoords = lockSegmentEndpoints(simplifiedStreet, exactA, exactB);
+    const lockedCoords = lockSegmentEndpoints(simplifiedStreet, exactA, exactB, 0.35);
     const distKm = Math.max(0.08, Math.round(streetWalkKm * 100) / 100);
     const walkMin = Math.max(2, Math.round((distKm / 4.8) * 60));
 
@@ -2126,6 +2455,7 @@ async function buildCityStageSegments(params: {
   }
 
   return {
+    validStops: stops,
     segments: weldAllSegmentsEndToEnd(segments),
     distanceKm: Math.round(totalKm * 10) / 10,
     durationMinutes: Math.max(5, Math.round(totalMin)),
@@ -2352,11 +2682,12 @@ async function materializeBlueprintOption(params: {
   optionIndex: number;
   mode: CorridorStyle;
   locale: Locale;
+  corridorCities?: CandidateStageNode[];
 }): Promise<{
   option: RouteOption;
   allTransitHubs: TransitHub[];
 } | null> {
-  const { blueprint, optionIndex, mode, locale } = params;
+  const { blueprint, optionIndex, mode, locale, corridorCities = [] } = params;
   const { mandatoryStops, legPlans } = blueprint;
 
   // 1) Flatten ordered chain of Stage Descriptors from Origin -> ... -> Destination
@@ -2449,7 +2780,8 @@ async function materializeBlueprintOption(params: {
   }
 
   // 4) Fetch ALL In-City Street Chains AND ALL Intercity Exit->Entry Connectors in PARALLEL!
-  const cityBuildsPromise = runWithConcurrency(stageSpecs, 5, (st, k) =>
+  // Batch intercity connectors into ONE multi-waypoint OSRM driving call when possible (10x faster, zero 429s!)
+  const cityBuildsPromise = runWithConcurrency(stageSpecs, 3, (st, k) =>
     buildCityStageSegments({
       stageId: st.id,
       stageName: st.name,
@@ -2459,27 +2791,443 @@ async function materializeBlueprintOption(params: {
   );
 
   const intercityIndices = Array.from({ length: stageSpecs.length - 1 }, (_, k) => k);
-  const intercityBuildsPromise = runWithConcurrency(intercityIndices, 5, async (k) => {
-    const fromStops = stageOrderedStops[k];
-    const toStops = stageOrderedStops[k + 1];
-    const exitPlace = fromStops[fromStops.length - 1];
-    const entryPlace = toStops[0];
+  const canBatchIntercity =
+    intercityIndices.length >= 2 &&
+    intercityIndices.length <= 12 &&
+    intercityIndices.every((k) => !stageSpecs[k].shapingViaAfter);
 
-    return fetchIntercityConnectorSegments({
-      fromPlace: exitPlace,
-      fromStageName: stageSpecs[k].name,
-      toPlace: entryPlace,
-      toStageName: stageSpecs[k + 1].name,
-      shapingVia: stageSpecs[k].shapingViaAfter,
-      locale,
-      legPrefix: `${blueprint.id}-ic-${k}`,
+  const intercityBuildsPromise = (async (): Promise<RouteSegment[][]> => {
+    if (canBatchIntercity) {
+      const batchPts: { latitude: number; longitude: number }[] = [];
+      for (const k of intercityIndices) {
+        const exitPlace = stageOrderedStops[k][stageOrderedStops[k].length - 1];
+        const entryPlace = stageOrderedStops[k + 1][0];
+        batchPts.push(
+          { latitude: exitPlace.latitude, longitude: exitPlace.longitude },
+          { latitude: entryPlace.latitude, longitude: entryPlace.longitude }
+        );
+      }
+      const batchRes = await queryOsrmProfile(batchPts, "driving", false, true, 8500);
+      const batchRoute = batchRes[0];
+      if (batchRoute?.legs && batchRoute.legs.length >= intercityIndices.length * 2 - 1) {
+        return intercityIndices.map((k) => {
+          const exitPlace = stageOrderedStops[k][stageOrderedStops[k].length - 1];
+          const entryPlace = stageOrderedStops[k + 1][0];
+          const legData = batchRoute.legs![k * 2];
+          const exactStart: [number, number] = [exitPlace.longitude, exitPlace.latitude];
+          const exactEnd: [number, number] = [entryPlace.longitude, entryPlace.latitude];
+          const fromLabel = `${stageSpecs[k].name} (${exitPlace.name})`;
+          const toLabel = `${stageSpecs[k + 1].name} (${entryPlace.name})`;
+
+          const legStepCoords: [number, number][] = [];
+          for (const st of legData.steps ?? []) {
+            const c = st.geometry?.coordinates;
+            if (!c || c.length === 0) continue;
+            if (legStepCoords.length === 0) legStepCoords.push(...c);
+            else legStepCoords.push(...c.slice(1));
+          }
+          const synthRoute: RawOsrmRoute = {
+            distance: legData.distance,
+            duration: legData.duration,
+            legs: [legData],
+            geometry: {
+              type: "LineString",
+              coordinates: legStepCoords.length >= 2 ? legStepCoords : [exactStart, exactEnd],
+            },
+          };
+          const rawSegments = extractRealMultimodalSegments(
+            synthRoute,
+            fromLabel,
+            toLabel,
+            locale,
+            `${blueprint.id}-ic-${k}`
+          ).map((s) => ({ ...s, context: "intercity" as const }));
+
+          if (rawSegments.length === 0) {
+            return [
+              {
+                id: `${blueprint.id}-ic-${k}-drive`,
+                mode: "drive",
+                context: "intercity",
+                fromLabel,
+                toLabel,
+                distanceKm: Math.max(0.5, Math.round((legData.distance / 1000) * 10) / 10),
+                durationMinutes: Math.max(2, Math.round(legData.duration / 60)),
+                speedKmh: 82,
+                geometry: {
+                  type: "LineString",
+                  coordinates: lockSegmentEndpoints(synthRoute.geometry.coordinates, exactStart, exactEnd),
+                },
+              },
+            ];
+          }
+          rawSegments[0].geometry.coordinates = lockSegmentEndpoints(
+            rawSegments[0].geometry.coordinates,
+            exactStart,
+            rawSegments.length === 1
+              ? exactEnd
+              : rawSegments[0].geometry.coordinates[rawSegments[0].geometry.coordinates.length - 1]
+          );
+          const lastIdx = rawSegments.length - 1;
+          if (lastIdx > 0) {
+            rawSegments[lastIdx].geometry.coordinates = lockSegmentEndpoints(
+              rawSegments[lastIdx].geometry.coordinates,
+              rawSegments[lastIdx].geometry.coordinates[0],
+              exactEnd
+            );
+          }
+          return weldAllSegmentsEndToEnd(rawSegments);
+        });
+      }
+    }
+
+    return runWithConcurrency(intercityIndices, 3, async (k) => {
+      const fromStops = stageOrderedStops[k];
+      const toStops = stageOrderedStops[k + 1];
+      const exitPlace = fromStops[fromStops.length - 1];
+      const entryPlace = toStops[0];
+
+      return fetchIntercityConnectorSegments({
+        fromPlace: exitPlace,
+        fromStageName: stageSpecs[k].name,
+        toPlace: entryPlace,
+        toStageName: stageSpecs[k + 1].name,
+        shapingVia: stageSpecs[k].shapingViaAfter,
+        locale,
+        legPrefix: `${blueprint.id}-ic-${k}`,
+      });
     });
-  });
+  })();
 
-  const [cityBuilds, intercityBuilds] = await Promise.all([
+  const [cityBuildsRaw, intercityBuildsRaw] = await Promise.all([
     cityBuildsPromise,
     intercityBuildsPromise,
   ]);
+
+  // Apply any in-city off-street/in-water stop pruning returned by buildCityStageSegments!
+  const activeStageSpecs = [...stageSpecs];
+  const activeStageOrderedStops = stageOrderedStops.map(
+    (stops, k) => cityBuildsRaw[k]?.validStops ?? stops
+  );
+  const activeCityBuilds = [...cityBuildsRaw];
+  const activeIntercityBuilds = [...intercityBuildsRaw];
+
+  // REAL ROAD-SNAP & DEAD-END OUT-AND-BACK SPUR VERIFICATION:
+  // 1) If a standalone POI sits > 1.5 km from any drivable road (wilderness / mountain / water), drop it!
+  // 2) If a standalone or minor town stage forces a >= 6 km dead-end out-and-back backtrack spur
+  //    (driving down a dead-end road and turning 180° back out on the exact same road, e.g. Stora Blåsjön!), drop it!
+  const sampleAlongLine = (
+    coords: [number, number][],
+    targetKm: number,
+    fromEnd: boolean
+  ): [number, number] | null => {
+    if (coords.length < 2) return null;
+    let acc = 0;
+    if (!fromEnd) {
+      for (let i = 0; i < coords.length - 1; i++) {
+        const d = fastDistKm(coords[i][1], coords[i][0], coords[i + 1][1], coords[i + 1][0]);
+        if (acc + d >= targetKm) return coords[i + 1];
+        acc += d;
+      }
+      return null;
+    }
+    for (let i = coords.length - 1; i > 0; i--) {
+      const d = fastDistKm(coords[i][1], coords[i][0], coords[i - 1][1], coords[i - 1][0]);
+      if (acc + d >= targetKm) return coords[i - 1];
+      acc += d;
+    }
+    return null;
+  };
+
+  const isDeadEndSpur = (inSegs?: RouteSegment[], outSegs?: RouteSegment[]): boolean => {
+    if (!inSegs || !outSegs) return false;
+    const inCoords = inSegs.flatMap((s, idx) =>
+      idx === 0 ? s.geometry.coordinates : s.geometry.coordinates.slice(1)
+    );
+    const outCoords = outSegs.flatMap((s, idx) =>
+      idx === 0 ? s.geometry.coordinates : s.geometry.coordinates.slice(1)
+    );
+    const in6 = sampleAlongLine(inCoords, 6, true);
+    const out6 = sampleAlongLine(outCoords, 6, false);
+    if (in6 && out6 && fastDistKm(in6[1], in6[0], out6[1], out6[0]) < 2.2) {
+      return true;
+    }
+    const in12 = sampleAlongLine(inCoords, 12, true);
+    const out12 = sampleAlongLine(outCoords, 12, false);
+    if (in12 && out12 && fastDistKm(in12[1], in12[0], out12[1], out12[0]) < 3.0) {
+      return true;
+    }
+    return false;
+  };
+
+  const droppedStageIndices = new Set<number>();
+  for (let k = 1; k < activeStageSpecs.length - 1; k++) {
+    const role = activeStageSpecs[k].role;
+    if (role === "origin" || role === "destination" || role === "mandatory_stop") continue;
+    const stop = activeStageOrderedStops[k]?.[0];
+    if (!stop) continue;
+    const inSegs = activeIntercityBuilds[k - 1];
+    const outSegs = activeIntercityBuilds[k];
+
+    if (role === "standalone") {
+      const inCoords = inSegs?.[inSegs.length - 1]?.geometry.coordinates;
+      const outCoords = outSegs?.[0]?.geometry.coordinates;
+      const inPt = inCoords?.[inCoords.length - 1];
+      const outPt = outCoords?.[0];
+      const inGap = inPt ? fastDistKm(stop.latitude, stop.longitude, inPt[1], inPt[0]) : 99;
+      const outGap = outPt ? fastDistKm(stop.latitude, stop.longitude, outPt[1], outPt[0]) : 99;
+      if (inGap > 1.5 || outGap > 1.5 || isDeadEndSpur(inSegs, outSegs)) {
+        droppedStageIndices.add(k);
+      }
+    } else if (role === "medium_city" && isDeadEndSpur(inSegs, outSegs)) {
+      droppedStageIndices.add(k);
+    }
+  }
+
+  // Also detect any stage whose entry/exit stop changed after in-city off-street pruning
+  const changedEdgeStages = new Set<number>();
+  for (let k = 0; k < activeStageSpecs.length; k++) {
+    const oldStops = stageOrderedStops[k];
+    const newStops = activeStageOrderedStops[k];
+    if (
+      oldStops?.[0]?.id !== newStops?.[0]?.id ||
+      oldStops?.[oldStops.length - 1]?.id !== newStops?.[newStops.length - 1]?.id
+    ) {
+      changedEdgeStages.add(k);
+    }
+  }
+
+  let finalStageSpecs = activeStageSpecs;
+  let finalStageOrderedStops = activeStageOrderedStops;
+  let finalCityBuilds = activeCityBuilds;
+  let finalIntercityBuilds = activeIntercityBuilds;
+
+  if (droppedStageIndices.size > 0 || changedEdgeStages.size > 0) {
+    const keptIndices = activeStageSpecs
+      .map((_, idx) => idx)
+      .filter((idx) => !droppedStageIndices.has(idx));
+    finalStageSpecs = keptIndices.map((idx) => activeStageSpecs[idx]);
+    finalStageOrderedStops = keptIndices.map((idx) => activeStageOrderedStops[idx]);
+    finalCityBuilds = keptIndices.map((idx) => activeCityBuilds[idx]);
+    finalIntercityBuilds = await Promise.all(
+      keptIndices.slice(0, -1).map(async (origFrom, pos) => {
+        const origTo = keptIndices[pos + 1];
+        if (
+          origTo === origFrom + 1 &&
+          !changedEdgeStages.has(origFrom) &&
+          !changedEdgeStages.has(origTo)
+        ) {
+          return activeIntercityBuilds[origFrom];
+        }
+        const fromStops = finalStageOrderedStops[pos];
+        const toStops = finalStageOrderedStops[pos + 1];
+        return fetchIntercityConnectorSegments({
+          fromPlace: fromStops[fromStops.length - 1],
+          fromStageName: finalStageSpecs[pos].name,
+          toPlace: toStops[0],
+          toStageName: finalStageSpecs[pos + 1].name,
+          locale,
+          legPrefix: `${blueprint.id}-ic-rebridge-${pos}`,
+        });
+      })
+    );
+  }
+
+  // POST-ROUTE ON-HIGHWAY MAJOR CITY CAPTURE (Detailed & Wander modes):
+  // Scan the exact z8 tiles touching the ACTUAL routed highway polyline (0 skipped tiles!) so if
+  // the highway drives right through/past ANY major city (<= 14 km, e.g. Trondheim on E6!),
+  // we AUTOMATICALLY insert it as a full stage with downtown stops!
+  if (mode !== "direct" && finalStageSpecs.length < 15) {
+    const allLegCoords = finalIntercityBuilds.flatMap((segs) =>
+      segs.flatMap((s) => s.geometry.coordinates)
+    );
+    const highwayTileMap = new Map<string, { z: number; x: number; y: number }>();
+    if (allLegCoords.length >= 2) {
+      const sampled = sampleRouteCoordinates(allLegCoords, 45);
+      for (const pt of sampled) {
+        const t = latLonToTile(pt.latitude, pt.longitude, 8);
+        highwayTileMap.set(`${t.x}:${t.y}`, t);
+      }
+    }
+    const highwayTemplate = highwayTileMap.size > 0 ? await getOpenFreeMapTemplate() : null;
+    const highwaySettlements =
+      highwayTemplate && highwayTileMap.size > 0
+        ? await discoverSettlementsFromZ9Tiles(
+            highwayTemplate,
+            Array.from(highwayTileMap.values()),
+            locale
+          )
+        : [];
+
+    const combinedCities: CandidateStageNode[] = [...corridorCities];
+    const seenCityKey = new Set(combinedCities.map((c) => c.name.toLowerCase()));
+    for (const s of highwaySettlements) {
+      if (s.kind !== "city" || s.rank > 9) continue;
+      const key = s.name.toLowerCase();
+      if (seenCityKey.has(key)) continue;
+      seenCityKey.add(key);
+      combinedCities.push({
+        id: `hw-city-${key.replace(/[^a-z0-9]+/g, "-")}-${Math.round(s.latitude * 10)}`,
+        name: s.name,
+        role: "major_city",
+        latitude: s.latitude,
+        longitude: s.longitude,
+        rank: s.rank,
+        fameScore: 64 + Math.max(0, (12 - s.rank) * 3.5),
+        alongT: 0.5,
+        distToPrimaryKm: 0,
+        signedLateralKm: 0,
+      });
+    }
+
+    const existingNames = new Set(finalStageSpecs.map((s) => s.name.toLowerCase()));
+    const insertions: Array<{
+      afterPos: number;
+      progress: number;
+      city: CandidateStageNode;
+    }> = [];
+
+    for (let pos = 0; pos < finalIntercityBuilds.length; pos++) {
+      const legCoords = finalIntercityBuilds[pos].flatMap((s, idx) =>
+        idx === 0 ? s.geometry.coordinates : s.geometry.coordinates.slice(1)
+      );
+      if (legCoords.length < 2) continue;
+      const legIdx = createRouteSpatialIndex(legCoords);
+
+      const hits = combinedCities
+        .filter(
+          (c) =>
+            c.role === "major_city" &&
+            !existingNames.has(c.name.toLowerCase()) &&
+            !finalStageSpecs.some(
+              (s) => fastDistKm(s.latitude, s.longitude, c.latitude, c.longitude) < 22
+            ) &&
+            !insertions.some(
+              (ins) =>
+                ins.city.name.toLowerCase() === c.name.toLowerCase() ||
+                fastDistKm(ins.city.latitude, ins.city.longitude, c.latitude, c.longitude) < 22
+            )
+        )
+        .map((c) => ({ city: c, m: legIdx.query(c.latitude, c.longitude) }))
+        .filter(({ m }) => m.distanceKm <= 14 && m.progress >= 0.08 && m.progress <= 0.92)
+        .sort((a, b) => b.city.fameScore - a.city.fameScore)
+        .slice(0, 2)
+        .sort((a, b) => a.m.progress - b.m.progress);
+
+      for (const h of hits) {
+        if (finalStageSpecs.length + insertions.length >= 15) break;
+        existingNames.add(h.city.name.toLowerCase());
+        insertions.push({ afterPos: pos, progress: h.m.progress, city: h.city });
+      }
+    }
+
+    if (insertions.length > 0) {
+      // Harvest pools & build city loops for all newly captured on-highway major cities in parallel
+      const capturedBuilds = await Promise.all(
+        insertions.map(async (ins, idx) => {
+          const stId = `${blueprint.id}-captured-${idx}`;
+          const pool = await harvestStageGuidePool({
+            name: ins.city.name,
+            latitude: ins.city.latitude,
+            longitude: ins.city.longitude,
+            role: ins.city.role,
+            mode,
+            locale,
+          });
+          const ordered = selectAndOrderDirectionalStops({
+            pool: pool.places,
+            stageCenter: { latitude: ins.city.latitude, longitude: ins.city.longitude },
+            prevAnchor: {
+              latitude: finalStageSpecs[ins.afterPos].latitude,
+              longitude: finalStageSpecs[ins.afterPos].longitude,
+            },
+            nextAnchor: {
+              latitude: finalStageSpecs[ins.afterPos + 1].latitude,
+              longitude: finalStageSpecs[ins.afterPos + 1].longitude,
+            },
+            mode,
+            role: ins.city.role,
+            variantShift: optionIndex,
+          });
+          const cityBuild = await buildCityStageSegments({
+            stageId: stId,
+            stageName: ins.city.name,
+            stops: ordered,
+            transitHubs: pool.transitHubs,
+          });
+          return {
+            afterPos: ins.afterPos,
+            progress: ins.progress,
+            spec: {
+              id: stId,
+              name: ins.city.name,
+              role: ins.city.role,
+              latitude: ins.city.latitude,
+              longitude: ins.city.longitude,
+            } as RawStageDescriptor,
+            stops: cityBuild.validStops,
+            cityBuild,
+          };
+        })
+      );
+
+      // Rebuild stage arrays with inserted cities and split only the touched intercity legs!
+      const newSpecs: RawStageDescriptor[] = [];
+      const newStops: VerifiedPlace[][] = [];
+      const newCityBuilds: typeof finalCityBuilds = [];
+      const newIntercityPromises: Array<Promise<RouteSegment[]>> = [];
+
+      for (let pos = 0; pos < finalStageSpecs.length; pos++) {
+        newSpecs.push(finalStageSpecs[pos]);
+        newStops.push(finalStageOrderedStops[pos]);
+        newCityBuilds.push(finalCityBuilds[pos]);
+
+        if (pos < finalStageSpecs.length - 1) {
+          const hereIns = capturedBuilds
+            .filter((b) => b.afterPos === pos)
+            .sort((a, b) => a.progress - b.progress);
+          if (hereIns.length === 0) {
+            newIntercityPromises.push(Promise.resolve(finalIntercityBuilds[pos]));
+          } else {
+            const chainSpecs = [
+              finalStageSpecs[pos],
+              ...hereIns.map((h) => h.spec),
+              finalStageSpecs[pos + 1],
+            ];
+            const chainStops = [
+              finalStageOrderedStops[pos],
+              ...hereIns.map((h) => h.stops),
+              finalStageOrderedStops[pos + 1],
+            ];
+            for (const h of hereIns) {
+              newSpecs.push(h.spec);
+              newStops.push(h.stops);
+              newCityBuilds.push(h.cityBuild);
+            }
+            for (let c = 0; c < chainSpecs.length - 1; c++) {
+              const fromS = chainStops[c];
+              const toS = chainStops[c + 1];
+              newIntercityPromises.push(
+                fetchIntercityConnectorSegments({
+                  fromPlace: fromS[fromS.length - 1],
+                  fromStageName: chainSpecs[c].name,
+                  toPlace: toS[0],
+                  toStageName: chainSpecs[c + 1].name,
+                  locale,
+                  legPrefix: `${blueprint.id}-ic-cap-${pos}-${c}`,
+                })
+              );
+            }
+          }
+        }
+      }
+
+      finalStageSpecs = newSpecs;
+      finalStageOrderedStops = newStops;
+      finalCityBuilds = newCityBuilds;
+      finalIntercityBuilds = await Promise.all(newIntercityPromises);
+    }
+  }
 
   // 5) Stitch ALL segments end-to-end: City_0 -> Intercity_0_1 -> City_1 -> ... -> City_M!
   const rawAllSegments: RouteSegment[] = [];
@@ -2497,13 +3245,13 @@ async function materializeBlueprintOption(params: {
   // Preliminary total stops count for normalized `routeOrder` (0..1)
   const totalStopsCount = Math.max(
     1,
-    stageOrderedStops.reduce((acc, arr) => acc + arr.length, 0)
+    finalStageOrderedStops.reduce((acc, arr) => acc + arr.length, 0)
   );
 
-  for (let k = 0; k < stageSpecs.length; k++) {
-    const st = stageSpecs[k];
-    const cityRes = cityBuilds[k];
-    const rawStops = stageOrderedStops[k];
+  for (let k = 0; k < finalStageSpecs.length; k++) {
+    const st = finalStageSpecs[k];
+    const cityRes = finalCityBuilds[k];
+    const rawStops = finalStageOrderedStops[k];
 
     // ONLY collect transit stations that are ACTUALLY USED by the active city route!
     for (const h of cityRes.usedTransitHubs) {
@@ -2567,8 +3315,8 @@ async function materializeBlueprintOption(params: {
 
     // Intercity connector after stage `k` (if k < last)
     let nextIntercityLeg: RouteStage["nextIntercityLeg"] | undefined;
-    if (k < stageSpecs.length - 1) {
-      const icSegs = intercityBuilds[k];
+    if (k < finalStageSpecs.length - 1) {
+      const icSegs = finalIntercityBuilds[k];
       rawAllSegments.push(...icSegs);
       const icKm = Math.round(icSegs.reduce((a, s) => a + s.distanceKm, 0) * 10) / 10;
       const icMin = icSegs.reduce((a, s) => a + s.durationMinutes, 0);
@@ -2580,12 +3328,12 @@ async function materializeBlueprintOption(params: {
       }
 
       const exitStop = enrichedStagePlaces[enrichedStagePlaces.length - 1];
-      const nextEntryStop = stageOrderedStops[k + 1][0];
+      const nextEntryStop = finalStageOrderedStops[k + 1][0];
 
       nextIntercityLeg = {
         fromStopName: exitStop.name,
         toStopName: nextEntryStop.name,
-        toStageName: stageSpecs[k + 1].name,
+        toStageName: finalStageSpecs[k + 1].name,
         distanceKm: icKm,
         durationMinutes: icMin,
         modes,
@@ -2761,6 +3509,10 @@ export async function buildMultiPointTravelPlan(params: {
   });
 
   // 4) Materialize all alternative routes with zero-gap stitched street + highway geometries
+  const allCorridorCities: CandidateStageNode[] = legWorlds.flatMap((w) => [
+    ...w.majorCities,
+    ...w.mediumCities,
+  ]);
   const materialized = await Promise.all(
     blueprints.map((bp) =>
       materializeBlueprintOption({
@@ -2768,13 +3520,14 @@ export async function buildMultiPointTravelPlan(params: {
         optionIndex: 0,
         mode,
         locale,
+        corridorCities: allCorridorCities,
       })
     )
   );
 
   // Filter valid & enforce reasonable detour cap in Geze Tozma ("ÇOK OLMAMASI ŞARTIYLA")
   const maxAllowedRatio =
-    mode === "direct" ? 1.42 : mode === "detailed" ? 1.48 : 1.62;
+    mode === "direct" ? 1.42 : mode === "detailed" ? 1.65 : 1.95;
 
   const validOptions: RouteOption[] = [];
   const mergedTransitHubs: TransitHub[] = [];
@@ -2827,6 +3580,7 @@ export async function buildMultiPointTravelPlan(params: {
       optionIndex: 1,
       mode,
       locale,
+      corridorCities: allCorridorCities,
     });
     if (secondPass) {
       validOptions.push(secondPass.option);

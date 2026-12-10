@@ -222,12 +222,44 @@ function createPlacePopup(
   note.style.color = "var(--text-secondary)";
 
   const footer = document.createElement("div");
-  footer.textContent = place.address;
+  footer.style.display = "flex";
+  footer.style.alignItems = "center";
+  footer.style.justifyContent = "space-between";
+  footer.style.gap = "8px";
   footer.style.marginTop = "8px";
   footer.style.paddingTop = "6px";
   footer.style.borderTop = "1px solid var(--border)";
   footer.style.fontSize = "10.5px";
   footer.style.color = "var(--text-tertiary)";
+
+  const addrSpan = document.createElement("span");
+  addrSpan.textContent = place.address;
+  addrSpan.style.overflow = "hidden";
+  addrSpan.style.textOverflow = "ellipsis";
+  addrSpan.style.whiteSpace = "nowrap";
+
+  const locationHint =
+    place.address &&
+    place.city &&
+    place.address.toLowerCase() !== place.city.toLowerCase()
+      ? place.address
+      : [place.city, place.country].filter(Boolean).join(", ") || place.address;
+  const queryText = locationHint ? `${place.name}, ${locationHint}` : place.name;
+
+  const mapsLink = document.createElement("a");
+  mapsLink.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+    queryText
+  )}`;
+  mapsLink.target = "_blank";
+  mapsLink.rel = "noopener noreferrer";
+  mapsLink.textContent = dict.openInMaps;
+  mapsLink.style.color = "var(--text-primary)";
+  mapsLink.style.fontWeight = "600";
+  mapsLink.style.textDecoration = "underline";
+  mapsLink.style.flexShrink = "0";
+
+  footer.appendChild(addrSpan);
+  footer.appendChild(mapsLink);
 
   root.appendChild(metaRow);
   root.appendChild(title);
@@ -469,34 +501,54 @@ function ensureOverlayLayers(map: maplibregl.Map, theme: ThemeMode): void {
     },
   });
 
-  // 7) Numbered Trail / Route Guide Stops (1, 2, 3...)
+  // 7) Numbered Trail / Route Guide Stops (1, 2, 3...) — ONLY visible at city scale (zoom >= 10.8)
+  // so zoomed-out intercity views stay crisp and uncluttered!
   map.addLayer({
     id: TRAIL_STOPS_CIRCLE_LAYER_ID,
     type: "circle",
     source: TRAIL_STOPS_SOURCE_ID,
+    minzoom: 10.8,
     paint: {
       "circle-radius": [
         "interpolate",
         ["linear"],
         ["zoom"],
-        4,
-        7.5,
-        8,
-        9.5,
-        13,
+        10.8,
+        8.5,
+        12,
+        10.0,
+        14,
         11.5,
       ],
       "circle-color": ["coalesce", ["get", "badgeBg"], isLight ? "#111113" : "#F4F4F5"],
+      "circle-opacity": [
+        "interpolate",
+        ["linear"],
+        ["zoom"],
+        10.8,
+        0,
+        11.4,
+        1,
+      ],
       "circle-stroke-width": [
         "interpolate",
         ["linear"],
         ["zoom"],
-        4,
-        1.6,
-        11,
+        10.8,
+        1.8,
+        13,
         2.5,
       ],
       "circle-stroke-color": isLight ? "#FFFFFF" : "#0F1115",
+      "circle-stroke-opacity": [
+        "interpolate",
+        ["linear"],
+        ["zoom"],
+        10.8,
+        0,
+        11.4,
+        1,
+      ],
     },
   });
 
@@ -504,16 +556,15 @@ function ensureOverlayLayers(map: maplibregl.Map, theme: ThemeMode): void {
     id: TRAIL_STOPS_LABEL_LAYER_ID,
     type: "symbol",
     source: TRAIL_STOPS_SOURCE_ID,
+    minzoom: 10.8,
     layout: {
       "text-field": ["get", "step"],
       "text-size": [
         "interpolate",
         ["linear"],
         ["zoom"],
-        4,
-        8.5,
-        9,
-        9.5,
+        10.8,
+        9.0,
         13,
         10.5,
       ],
@@ -523,6 +574,15 @@ function ensureOverlayLayers(map: maplibregl.Map, theme: ThemeMode): void {
     },
     paint: {
       "text-color": isLight ? "#FFFFFF" : "#0F1115",
+      "text-opacity": [
+        "interpolate",
+        ["linear"],
+        ["zoom"],
+        10.8,
+        0,
+        11.4,
+        1,
+      ],
     },
   });
 

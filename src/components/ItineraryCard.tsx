@@ -21,6 +21,19 @@ interface ItineraryCardProps {
   onHover: (place: VerifiedPlace | null) => void;
 }
 
+function buildGoogleMapsPlaceUrl(place: VerifiedPlace): string {
+  const locationHint =
+    place.address &&
+    place.city &&
+    place.address.toLowerCase() !== place.city.toLowerCase()
+      ? place.address
+      : [place.city, place.country].filter(Boolean).join(", ") || place.address;
+  const queryText = locationHint ? `${place.name}, ${locationHint}` : place.name;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+    queryText
+  )}`;
+}
+
 export function ItineraryCard({
   place,
   index,
@@ -36,9 +49,7 @@ export function ItineraryCard({
   const color = CATEGORY_COLOR_MAP[place.category];
   const categoryLabel = getCategoryLabel(place.category, locale);
 
-  const mapsHref = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-    `${place.latitude},${place.longitude}`
-  )}`;
+  const mapsHref = buildGoogleMapsPlaceUrl(place);
 
   const showDetour =
     mode === "route" &&
