@@ -785,9 +785,9 @@ const TARGET_STOPS_MATRIX: Record<TrailDays, Record<TrailPace, number>> = {
 };
 
 const MAX_WALK_KM_MATRIX: Record<TrailDays, Record<TrailPace, number>> = {
-  1: { low: 6.5, medium: 9.5, high: 12.5 },
-  2: { low: 12.5, medium: 17.5, high: 22.5 },
-  3: { low: 18.0, medium: 24.5, high: 29.0 },
+  1: { low: 4.5, medium: 7.5, high: 11.0 },
+  2: { low: 7.5, medium: 13.0, high: 18.0 },
+  3: { low: 9.5, medium: 16.5, high: 23.0 },
 };
 
 function findNearestTransitHub(
@@ -869,29 +869,33 @@ export function buildDynamicCityTrail(params: {
         }
       : center;
 
-  // Tight, human-walkable urban core radius (wider only for transit/drive)
+  // Tight, human-walkable historic core radius (strictly compact on Low pace so walkers stay downtown!)
   const isWalk = transportMode === "walk";
   const maxRadiusKm = isWalk
-    ? days === 1
-      ? pace === "low"
-        ? 2.2
-        : pace === "medium"
+    ? pace === "low"
+      ? days === 1
+        ? 1.6
+        : days === 2
+        ? 2.0
+        : 2.3
+      : pace === "medium"
+      ? days === 1
+        ? 2.4
+        : days === 2
         ? 2.9
-        : 3.6
+        : 3.3
+      : days === 1
+      ? 3.1
       : days === 2
-      ? pace === "high"
-        ? 4.4
-        : 3.8
-      : pace === "high"
-      ? 5.0
-      : 4.4
+      ? 3.7
+      : 4.2
     : days === 1
     ? pace === "low"
-      ? 3.2
-      : 4.5
+      ? 3.0
+      : 4.2
     : days === 2
-    ? 5.8
-    : 6.8;
+    ? 5.5
+    : 6.5;
 
   const rankPlace = (p: VerifiedPlace) => {
     const distKm = fastDistKm(anchor.latitude, anchor.longitude, p.latitude, p.longitude);
@@ -899,7 +903,8 @@ export function buildDynamicCityTrail(params: {
       (p.notabilityScore ?? 0) +
       (p.verifiedBy === "curated" ? 16 : 0) +
       (p.verifiedBy === "wikipedia" ? 6 : 0);
-    return { place: p, distKm, rank: score - distKm * (isWalk ? 2.4 : 1.3) };
+    const distPenalty = isWalk ? (pace === "low" ? 4.5 : 2.8) : 1.3;
+    return { place: p, distKm, rank: score - distKm * distPenalty };
   };
 
   let ranked = filteredPool

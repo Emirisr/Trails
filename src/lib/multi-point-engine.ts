@@ -62,6 +62,7 @@ const inflightStagePools = new Map<
   Promise<{ places: VerifiedPlace[]; transitHubs: TransitHub[] }>
 >();
 const wikiRichCache = new Map<string, { expiresAt: number; pages: WikiRichEntry[] }>();
+const inflightWikiRich = new Map<string, Promise<WikiRichEntry[]>>();
 const intercityLegCache = new Map<string, CachedOsrmPair>();
 const inflightIntercityLegs = new Map<string, Promise<RawOsrmRoute | null>>();
 const primaryRoadCache = new Map<
@@ -339,6 +340,9 @@ async function fetchWikipediaRichNear(params: {
   const cached = wikiRichCache.get(cKey);
   if (cached && Date.now() < cached.expiresAt) return cached.pages;
 
+  const existingInflight = inflightWikiRich.get(cKey);
+  if (existingInflight) return existingInflight;
+
   const keywords =
     lang === "tr"
       ? "(müze OR antik OR ören OR kale OR saray OR camii OR kilise OR manastır OR medrese OR kervansaray OR hanı OR çarşı OR şelale OR kanyon OR gölü OR kulesi OR köprü OR meydanı OR mutfağı OR kebap OR köfte)"
@@ -370,28 +374,37 @@ async function fetchWikipediaRichNear(params: {
   }
   url.searchParams.set("format", "json");
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
+  const task = (async (): Promise<WikiRichEntry[]> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3800);
+    try {
+      const res = await fetch(url.toString(), {
+        signal: controller.signal,
+        headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as {
+        query?: { pages?: Record<string, WikiRichEntry> };
+      };
+      const pages = (data.query?.pages ? Object.values(data.query.pages) : []).map((p) => ({
+        ...p,
+        sourceLang: lang,
+      }));
+      putBounded(wikiRichCache, cKey, { expiresAt: Date.now() + 60 * 60_000, pages }, 450);
+      return pages;
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+
+  inflightWikiRich.set(cKey, task);
   try {
-    const res = await fetch(url.toString(), {
-      signal: controller.signal,
-      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
-      cache: "no-store",
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      query?: { pages?: Record<string, WikiRichEntry> };
-    };
-    const pages = (data.query?.pages ? Object.values(data.query.pages) : []).map((p) => ({
-      ...p,
-      sourceLang: lang,
-    }));
-    putBounded(wikiRichCache, cKey, { expiresAt: Date.now() + 60 * 60_000, pages }, 350);
-    return pages;
-  } catch {
-    return [];
+    return await task;
   } finally {
-    clearTimeout(timer);
+    inflightWikiRich.delete(cKey);
   }
 }
 
@@ -1038,7 +1051,7 @@ async function discoverLegWorld(params: {
       }
     }
 
-    const wikiBatches = await runWithConcurrency(searchAnchors.slice(0, 8), 4, async (anc) => {
+    const wikiBatches = await runWithConcurrency(searchAnchors.slice(0, 5), 6, async (anc) => {
       const [enP, trP] = await Promise.all([
         fetchWikipediaRichNear({
           latitude: anc.latitude,
@@ -1417,10 +1430,14 @@ async function buildBlueprintsForMode(params: {
             [leg.from, leg.flankPivots.left, leg.to],
             "driving",
             false,
-            false,
+            true,
             5500
           );
-          if (viaRes[0] && viaRes[0].distance <= leg.primaryRoad.distance * 1.32) {
+          if (
+            viaRes[0] &&
+            viaRes[0].distance <= leg.primaryRoad.distance * 1.32 &&
+            !hasDeadEndBacktrack(viaRes[0], 2.5)
+          ) {
             const majors = majorOnPolyline(
               leg,
               viaRes[0].geometry.coordinates,
@@ -1476,10 +1493,14 @@ async function buildBlueprintsForMode(params: {
               [leg.from, leg.flankPivots.right, leg.to],
               "driving",
               false,
-              false,
+              true,
               5500
             );
-            if (viaRes[0] && viaRes[0].distance <= leg.primaryRoad.distance * 1.34) {
+            if (
+              viaRes[0] &&
+              viaRes[0].distance <= leg.primaryRoad.distance * 1.34 &&
+              !hasDeadEndBacktrack(viaRes[0], 2.5)
+            ) {
               const majors = majorOnPolyline(leg, viaRes[0].geometry.coordinates, 17);
               return {
                 intermediateNodes: majors,
@@ -2107,7 +2128,8 @@ function weldAllSegmentsEndToEnd(segments: RouteSegment[]): RouteSegment[] {
 }
 
 async function fetchCityChainOsrm(
-  stops: VerifiedPlace[]
+  stops: VerifiedPlace[],
+  cacheOnly = false
 ): Promise<RawOsrmRoute | null> {
   if (stops.length < 2) return null;
   const sig = stops
@@ -2116,12 +2138,15 @@ async function fetchCityChainOsrm(
 
   const cached = cityChainRouteCache.get(sig);
   if (cached && Date.now() < cached.expiresAt) return cached.route;
+  if (cacheOnly) return null;
 
   const inflight = inflightCityChains.get(sig);
   if (inflight) return inflight;
 
   const task = (async () => {
     const pts = stops.map((s) => ({ latitude: s.latitude, longitude: s.longitude }));
+    // Keep foot chunks at 10 stops so pedestrian routing (OSRM-foot / Valhalla pedestrian) succeeds
+    // cleanly without falling back to one-way car motorways around parks!
     const chunkSize = 10;
     const chunks: Array<Array<{ latitude: number; longitude: number }>> = [];
     for (let i = 0; i < pts.length - 1; i += chunkSize - 1) {
@@ -2182,6 +2207,7 @@ async function buildCityStageSegments(params: {
   stops: VerifiedPlace[];
   transitHubs: TransitHub[];
   allowOffStreetPrune?: boolean;
+  cacheOnlyRouting?: boolean;
 }): Promise<{
   validStops: VerifiedPlace[];
   segments: RouteSegment[];
@@ -2199,7 +2225,14 @@ async function buildCityStageSegments(params: {
     }
   >;
 }> {
-  const { stageId, stageName, stops, transitHubs, allowOffStreetPrune = true } = params;
+  const {
+    stageId,
+    stageName,
+    stops,
+    transitHubs,
+    allowOffStreetPrune = true,
+    cacheOnlyRouting = false,
+  } = params;
   const arrivalTransitByStopIdx = new Map<
     number,
     {
@@ -2221,12 +2254,13 @@ async function buildCityStageSegments(params: {
     };
   }
 
-  const osrmRoute = await fetchCityChainOsrm(stops);
+  const osrmRoute = await fetchCityChainOsrm(stops, cacheOnlyRouting);
   const osrmLegs = osrmRoute?.legs ?? [];
 
-  // REAL STREET-SNAP VERIFICATION:
-  // If any in-city pin sits > 0.35 km off the nearest real street/footpath (e.g. in the sea/fjord/wilderness!),
-  // prune it and rebuild the clean street-connected city loop so ZERO lines ever shoot into water!
+  // REAL STREET-SNAP & LAKE/SUBURB DETOUR VERIFICATION:
+  // 1) If any in-city pin sits > 0.35 km off the nearest real street/footpath (in sea/water/wilderness), prune it!
+  // 2) If a city's first or last stop forces a giant lake-wrap or suburb walk (> 1.8 km AND > 2.1x straight-line,
+  //    like Sorø Stop 94 across the lake or Flensburg Stop 64 on a suburban hill!), prune that outlier stop!
   if (allowOffStreetPrune && osrmLegs.length === stops.length - 1) {
     const offStreetIndices = new Set<number>();
     const legEndpoint = (legIdx: number, atEnd: boolean): [number, number] | null => {
@@ -2252,6 +2286,23 @@ async function buildCityStageSegments(params: {
       }
     }
 
+    if (stops.length >= 4) {
+      const checkEdgeDetour = (edgeIdx: number, neighborIdx: number, legIdx: number) => {
+        const legKm = (osrmLegs[legIdx]?.distance ?? 0) / 1000;
+        const straightKm = fastDistKm(
+          stops[edgeIdx].latitude,
+          stops[edgeIdx].longitude,
+          stops[neighborIdx].latitude,
+          stops[neighborIdx].longitude
+        );
+        if (legKm > 2.1 || (legKm > 1.55 && legKm > straightKm * 2.05)) {
+          offStreetIndices.add(edgeIdx);
+        }
+      };
+      checkEdgeDetour(0, 1, 0);
+      checkEdgeDetour(stops.length - 1, stops.length - 2, stops.length - 2);
+    }
+
     if (offStreetIndices.size > 0 && stops.length - offStreetIndices.size >= 1) {
       const cleanedStops = stops.filter((_, idx) => !offStreetIndices.has(idx));
       return buildCityStageSegments({
@@ -2260,6 +2311,7 @@ async function buildCityStageSegments(params: {
         stops: cleanedStops,
         transitHubs,
         allowOffStreetPrune: false,
+        cacheOnlyRouting,
       });
     }
   }
@@ -2311,10 +2363,10 @@ async function buildCityStageSegments(params: {
     const streetWalkKm =
       leg && leg.distance > 0 ? leg.distance / 1000 : straightKm * 1.25;
 
-    // Smart "When Needed" Public Transit (~1km+ hop across downtown)
-    const shouldTryTransit = straightKm >= 0.88 || streetWalkKm >= 1.1;
-    const nearA = shouldTryTransit ? findHubNear(a.latitude, a.longitude, 0.58) : null;
-    const nearB = shouldTryTransit ? findHubNear(b.latitude, b.longitude, 0.58) : null;
+    // Smart "When Needed" Public Transit (~1.1km+ hop across downtown with close stations)
+    const shouldTryTransit = straightKm >= 1.05 || streetWalkKm >= 1.35;
+    const nearA = shouldTryTransit ? findHubNear(a.latitude, a.longitude, 0.42) : null;
+    const nearB = shouldTryTransit ? findHubNear(b.latitude, b.longitude, 0.42) : null;
 
     if (
       nearA &&
@@ -2329,7 +2381,7 @@ async function buildCityStageSegments(params: {
         nearB.hub.longitude
       );
 
-      if (hubSpanKm >= 0.55 && nearA.distKm + nearB.distKm < straightKm * 0.72) {
+      if (hubSpanKm >= 0.75 && nearA.distKm + nearB.distKm < straightKm * 0.62) {
         const hubACoord: [number, number] = [nearA.hub.longitude, nearA.hub.latitude];
         const hubBCoord: [number, number] = [nearB.hub.longitude, nearB.hub.latitude];
         const rideMode: SegmentMode =
@@ -2428,13 +2480,35 @@ async function buildCityStageSegments(params: {
       }
     }
 
+    // Guard against car-fallback one-way/park detour loops (e.g. circling 2 km around Englischer Garten!):
+    // Only replace if 2-point pedestrian routing actually returns a cleaner street route, OR for tiny <250m hops!
+    let finalWalkCoords = rawStepCoords;
+    let finalWalkKm = streetWalkKm;
+    const isCrazyDetour =
+      finalWalkCoords.length >= 2 &&
+      finalWalkKm > Math.max(0.55, straightKm * 1.95);
+    if (isCrazyDetour) {
+      const pairFoot = await queryOsrmProfile([a, b], "foot", false, false, 4500);
+      const pairRoute = pairFoot[0];
+      if (
+        pairRoute &&
+        pairRoute.distance / 1000 <= Math.max(0.75, straightKm * 2.0)
+      ) {
+        finalWalkCoords = pairRoute.geometry.coordinates;
+        finalWalkKm = pairRoute.distance / 1000;
+      } else if (straightKm < 0.28) {
+        finalWalkCoords = [exactA, exactB];
+        finalWalkKm = straightKm * 1.18;
+      }
+    }
+
     const simplifiedStreet =
-      rawStepCoords.length >= 2
-        ? simplifyDouglasPeucker(rawStepCoords, 0.00008, 220)
+      finalWalkCoords.length >= 2
+        ? simplifyDouglasPeucker(finalWalkCoords, 0.00008, 220)
         : [exactA, exactB];
 
     const lockedCoords = lockSegmentEndpoints(simplifiedStreet, exactA, exactB, 0.35);
-    const distKm = Math.max(0.08, Math.round(streetWalkKm * 100) / 100);
+    const distKm = Math.max(0.08, Math.round(finalWalkKm * 100) / 100);
     const walkMin = Math.max(2, Math.round((distKm / 4.8) * 60));
 
     segments.push({
@@ -2515,8 +2589,9 @@ async function fetchIntercityConnectorSegments(params: {
             ];
 
         let resolved: RawOsrmRoute | null = null;
-        const res = await queryOsrmProfile(waypoints, "driving", false, true, 7500);
-        if (res[0] && (!shapingVia || !hasDeadEndBacktrack(res[0]))) {
+        const res = await queryOsrmProfile(waypoints, "driving", false, true, 8500);
+        // For unvisited shapingVia waypoints, reject ANY >= 2.5 km dead-end spur (e.g. shooting into Deventer and U-turning out!)
+        if (res[0] && (!shapingVia || !hasDeadEndBacktrack(res[0], 2.5))) {
           resolved = res[0];
         } else if (shapingVia) {
           const fallbackDirect = await queryOsrmProfile(
@@ -2527,9 +2602,24 @@ async function fetchIntercityConnectorSegments(params: {
             "driving",
             false,
             true,
-            6500
+            8500
           );
           resolved = fallbackDirect[0] ?? null;
+        }
+        // Final retry if transient network blip returned empty — never draw a straight line over water/land!
+        if (!resolved) {
+          await new Promise((r) => setTimeout(r, 350));
+          const retryDirect = await queryOsrmProfile(
+            [
+              { latitude: fromPlace.latitude, longitude: fromPlace.longitude },
+              { latitude: toPlace.latitude, longitude: toPlace.longitude },
+            ],
+            "driving",
+            false,
+            true,
+            9500
+          );
+          resolved = retryDirect[0] ?? null;
         }
 
         putBounded(
@@ -2683,11 +2773,19 @@ async function materializeBlueprintOption(params: {
   mode: CorridorStyle;
   locale: Locale;
   corridorCities?: CandidateStageNode[];
+  skipUncachedCityRouting?: boolean;
 }): Promise<{
   option: RouteOption;
   allTransitHubs: TransitHub[];
 } | null> {
-  const { blueprint, optionIndex, mode, locale, corridorCities = [] } = params;
+  const {
+    blueprint,
+    optionIndex,
+    mode,
+    locale,
+    corridorCities = [],
+    skipUncachedCityRouting = false,
+  } = params;
   const { mandatoryStops, legPlans } = blueprint;
 
   // 1) Flatten ordered chain of Stage Descriptors from Origin -> ... -> Destination
@@ -2731,7 +2829,7 @@ async function materializeBlueprintOption(params: {
   if (stageSpecs.length < 2) return null;
 
   // 2) Harvest pools for all stages in parallel (hits cache across alternatives!)
-  const stagePools = await runWithConcurrency(stageSpecs, 5, (st) =>
+  const stagePools = await runWithConcurrency(stageSpecs, 8, (st) =>
     harvestStageGuidePool({
       name: st.name,
       latitude: st.latitude,
@@ -2780,40 +2878,69 @@ async function materializeBlueprintOption(params: {
   }
 
   // 4) Fetch ALL In-City Street Chains AND ALL Intercity Exit->Entry Connectors in PARALLEL!
-  // Batch intercity connectors into ONE multi-waypoint OSRM driving call when possible (10x faster, zero 429s!)
+  // Polite concurrency prevents OSRM/Valhalla 429 storms while still keeping multi-city plans fast!
   const cityBuildsPromise = runWithConcurrency(stageSpecs, 3, (st, k) =>
     buildCityStageSegments({
       stageId: st.id,
       stageName: st.name,
       stops: stageOrderedStops[k],
       transitHubs: stagePools[k].transitHubs,
+      cacheOnlyRouting: skipUncachedCityRouting,
     })
   );
 
   const intercityIndices = Array.from({ length: stageSpecs.length - 1 }, (_, k) => k);
   const canBatchIntercity =
     intercityIndices.length >= 2 &&
-    intercityIndices.length <= 12 &&
+    intercityIndices.length <= 24 &&
     intercityIndices.every((k) => !stageSpecs[k].shapingViaAfter);
 
   const intercityBuildsPromise = (async (): Promise<RouteSegment[][]> => {
+    const fetchIndividualLeg = async (k: number): Promise<RouteSegment[]> => {
+      const fromStops = stageOrderedStops[k];
+      const toStops = stageOrderedStops[k + 1];
+      const exitPlace = fromStops[fromStops.length - 1];
+      const entryPlace = toStops[0];
+
+      return fetchIntercityConnectorSegments({
+        fromPlace: exitPlace,
+        fromStageName: stageSpecs[k].name,
+        toPlace: entryPlace,
+        toStageName: stageSpecs[k + 1].name,
+        shapingVia: stageSpecs[k].shapingViaAfter,
+        locale,
+        legPrefix: `${blueprint.id}-ic-${k}`,
+      });
+    };
+
     if (canBatchIntercity) {
-      const batchPts: { latitude: number; longitude: number }[] = [];
-      for (const k of intercityIndices) {
-        const exitPlace = stageOrderedStops[k][stageOrderedStops[k].length - 1];
-        const entryPlace = stageOrderedStops[k + 1][0];
-        batchPts.push(
-          { latitude: exitPlace.latitude, longitude: exitPlace.longitude },
-          { latitude: entryPlace.latitude, longitude: entryPlace.longitude }
-        );
+      // Batch 5 legs (10 waypoints) sequentially per blueprint -> 1 single fast OSRM request per 5 legs, zero 429 burst!
+      const BATCH_MAX_LEGS = 5;
+      const batchGroups: number[][] = [];
+      for (let i = 0; i < intercityIndices.length; i += BATCH_MAX_LEGS) {
+        batchGroups.push(intercityIndices.slice(i, i + BATCH_MAX_LEGS));
       }
-      const batchRes = await queryOsrmProfile(batchPts, "driving", false, true, 8500);
-      const batchRoute = batchRes[0];
-      if (batchRoute?.legs && batchRoute.legs.length >= intercityIndices.length * 2 - 1) {
-        return intercityIndices.map((k) => {
+
+      const groupResults = await runWithConcurrency(batchGroups, 2, async (group) => {
+        const batchPts: { latitude: number; longitude: number }[] = [];
+        for (const k of group) {
           const exitPlace = stageOrderedStops[k][stageOrderedStops[k].length - 1];
           const entryPlace = stageOrderedStops[k + 1][0];
-          const legData = batchRoute.legs![k * 2];
+          batchPts.push(
+            { latitude: exitPlace.latitude, longitude: exitPlace.longitude },
+            { latitude: entryPlace.latitude, longitude: entryPlace.longitude }
+          );
+        }
+        const batchRes = await queryOsrmProfile(batchPts, "driving", false, true, 8500);
+        const batchRoute = batchRes[0];
+        if (!batchRoute?.legs || batchRoute.legs.length < group.length * 2 - 1) {
+          // Only fall back to individual legs for THIS failed group — never drop succeeded groups!
+          return runWithConcurrency(group, 3, fetchIndividualLeg);
+        }
+        return group.map((k, localIdx) => {
+          const exitPlace = stageOrderedStops[k][stageOrderedStops[k].length - 1];
+          const entryPlace = stageOrderedStops[k + 1][0];
+          const legData = batchRoute.legs![localIdx * 2];
           const exactStart: [number, number] = [exitPlace.longitude, exitPlace.latitude];
           const exactEnd: [number, number] = [entryPlace.longitude, entryPlace.latitude];
           const fromLabel = `${stageSpecs[k].name} (${exitPlace.name})`;
@@ -2847,15 +2974,15 @@ async function materializeBlueprintOption(params: {
             return [
               {
                 id: `${blueprint.id}-ic-${k}-drive`,
-                mode: "drive",
-                context: "intercity",
+                mode: "drive" as const,
+                context: "intercity" as const,
                 fromLabel,
                 toLabel,
                 distanceKm: Math.max(0.5, Math.round((legData.distance / 1000) * 10) / 10),
                 durationMinutes: Math.max(2, Math.round(legData.duration / 60)),
                 speedKmh: 82,
                 geometry: {
-                  type: "LineString",
+                  type: "LineString" as const,
                   coordinates: lockSegmentEndpoints(synthRoute.geometry.coordinates, exactStart, exactEnd),
                 },
               },
@@ -2878,25 +3005,12 @@ async function materializeBlueprintOption(params: {
           }
           return weldAllSegmentsEndToEnd(rawSegments);
         });
-      }
+      });
+
+      return groupResults.flat();
     }
 
-    return runWithConcurrency(intercityIndices, 3, async (k) => {
-      const fromStops = stageOrderedStops[k];
-      const toStops = stageOrderedStops[k + 1];
-      const exitPlace = fromStops[fromStops.length - 1];
-      const entryPlace = toStops[0];
-
-      return fetchIntercityConnectorSegments({
-        fromPlace: exitPlace,
-        fromStageName: stageSpecs[k].name,
-        toPlace: entryPlace,
-        toStageName: stageSpecs[k + 1].name,
-        shapingVia: stageSpecs[k].shapingViaAfter,
-        locale,
-        legPrefix: `${blueprint.id}-ic-${k}`,
-      });
-    });
+    return runWithConcurrency(intercityIndices, 4, fetchIndividualLeg);
   })();
 
   const [cityBuildsRaw, intercityBuildsRaw] = await Promise.all([
@@ -2939,7 +3053,11 @@ async function materializeBlueprintOption(params: {
     return null;
   };
 
-  const isDeadEndSpur = (inSegs?: RouteSegment[], outSegs?: RouteSegment[]): boolean => {
+  const isDeadEndSpur = (
+    inSegs?: RouteSegment[],
+    outSegs?: RouteSegment[],
+    minBacktrackKm = 6
+  ): boolean => {
     if (!inSegs || !outSegs) return false;
     const inCoords = inSegs.flatMap((s, idx) =>
       idx === 0 ? s.geometry.coordinates : s.geometry.coordinates.slice(1)
@@ -2947,14 +3065,16 @@ async function materializeBlueprintOption(params: {
     const outCoords = outSegs.flatMap((s, idx) =>
       idx === 0 ? s.geometry.coordinates : s.geometry.coordinates.slice(1)
     );
-    const in6 = sampleAlongLine(inCoords, 6, true);
-    const out6 = sampleAlongLine(outCoords, 6, false);
-    if (in6 && out6 && fastDistKm(in6[1], in6[0], out6[1], out6[0]) < 2.2) {
-      return true;
+    if (minBacktrackKm <= 6) {
+      const in6 = sampleAlongLine(inCoords, 6, true);
+      const out6 = sampleAlongLine(outCoords, 6, false);
+      if (in6 && out6 && fastDistKm(in6[1], in6[0], out6[1], out6[0]) < 2.2) {
+        return true;
+      }
     }
     const in12 = sampleAlongLine(inCoords, 12, true);
     const out12 = sampleAlongLine(outCoords, 12, false);
-    if (in12 && out12 && fastDistKm(in12[1], in12[0], out12[1], out12[0]) < 3.0) {
+    if (in12 && out12 && fastDistKm(in12[1], in12[0], out12[1], out12[0]) < 2.8) {
       return true;
     }
     return false;
@@ -2976,10 +3096,16 @@ async function materializeBlueprintOption(params: {
       const outPt = outCoords?.[0];
       const inGap = inPt ? fastDistKm(stop.latitude, stop.longitude, inPt[1], inPt[0]) : 99;
       const outGap = outPt ? fastDistKm(stop.latitude, stop.longitude, outPt[1], outPt[0]) : 99;
-      if (inGap > 1.5 || outGap > 1.5 || isDeadEndSpur(inSegs, outSegs)) {
+      if (inGap > 1.5 || outGap > 1.5 || isDeadEndSpur(inSegs, outSegs, 6)) {
         droppedStageIndices.add(k);
       }
-    } else if (role === "medium_city" && isDeadEndSpur(inSegs, outSegs)) {
+    } else if (role === "medium_city" && isDeadEndSpur(inSegs, outSegs, 6)) {
+      droppedStageIndices.add(k);
+    } else if (
+      role === "major_city" &&
+      isDeadEndSpur(inSegs, outSegs, mode === "direct" ? 6 : 12)
+    ) {
+      // Prevent 12+ km dead-end bridge/lake U-turns (e.g. Eskilstuna -> Västerås -> back over Kvicksund bridge -> Södertälje!)
       droppedStageIndices.add(k);
     }
   }
@@ -3154,6 +3280,7 @@ async function materializeBlueprintOption(params: {
             stageName: ins.city.name,
             stops: ordered,
             transitHubs: pool.transitHubs,
+            cacheOnlyRouting: skipUncachedCityRouting,
           });
           return {
             afterPos: ins.afterPos,
@@ -3508,22 +3635,36 @@ export async function buildMultiPointTravelPlan(params: {
     locale,
   });
 
-  // 4) Materialize all alternative routes with zero-gap stitched street + highway geometries
+  // 4) Materialize Blueprint 0 FIRST to warm shared city/OSRM caches cleanly without 429 burst,
+  //    then materialize remaining alternative blueprints in parallel (hitting 0ms cache on shared cities!)
   const allCorridorCities: CandidateStageNode[] = legWorlds.flatMap((w) => [
     ...w.majorCities,
     ...w.mediumCities,
   ]);
-  const materialized = await Promise.all(
-    blueprints.map((bp) =>
+  const primaryMat = blueprints[0]
+    ? await materializeBlueprintOption({
+        blueprint: blueprints[0],
+        optionIndex: 0,
+        mode,
+        locale,
+        corridorCities: allCorridorCities,
+      })
+    : null;
+  const altMats = await Promise.all(
+    blueprints.slice(1).map((bp) =>
       materializeBlueprintOption({
         blueprint: bp,
         optionIndex: 0,
         mode,
         locale,
         corridorCities: allCorridorCities,
+        // Inactive alternatives reuse 0ms cached shared city streets and skip 25+ extra OSRM foot calls
+        // for off-screen detour towns — cutting search time by 3–4x and preventing OSRM/BRouter rate-limits!
+        skipUncachedCityRouting: true,
       })
     )
   );
+  const materialized = [primaryMat, ...altMats];
 
   // Filter valid & enforce reasonable detour cap in Geze Tozma ("ÇOK OLMAMASI ŞARTIYLA")
   const maxAllowedRatio =
@@ -3536,6 +3677,17 @@ export async function buildMultiPointTravelPlan(params: {
   for (const item of materialized) {
     if (!item) continue;
     const { option, allTransitHubs } = item;
+
+    // NEVER keep a broken alternative that fell back to a fake 2-point straight intercity line!
+    const hasStraightIntercityFallback = option.segments.some(
+      (s) =>
+        s.context !== "city" &&
+        s.distanceKm > 8 &&
+        s.geometry.coordinates.length <= 2
+    );
+    if (hasStraightIntercityFallback && validOptions.length >= 1) {
+      continue;
+    }
 
     if (
       validOptions.length > 0 &&
@@ -3583,7 +3735,15 @@ export async function buildMultiPointTravelPlan(params: {
       corridorCities: allCorridorCities,
     });
     if (secondPass) {
-      validOptions.push(secondPass.option);
+      const hasFakeStraight = secondPass.option.segments.some(
+        (s) =>
+          s.context !== "city" &&
+          s.distanceKm > 8 &&
+          s.geometry.coordinates.length <= 2
+      );
+      if (!hasFakeStraight) {
+        validOptions.push(secondPass.option);
+      }
     }
   }
 

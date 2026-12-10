@@ -29,6 +29,10 @@ import {
 import { DICTIONARY, formatDistance, formatDuration } from "@/lib/i18n";
 import { buildDynamicCityTrail, computeBbox } from "@/lib/geo";
 import {
+  analyzeRouteBranches,
+  composeCustomRouteOption,
+} from "@/lib/route-composer";
+import {
   CATEGORIES,
   SEGMENT_COLOR_MAP,
   type CategoryId,
@@ -128,7 +132,8 @@ export function TrailsApp() {
   );
 
   // Clean blank default start — no forced Amsterdam load!
-  const [plan, setPlan] = useState<TravelPlanResponse | null>(null);
+  const [rawPlan, setRawPlan] = useState<TravelPlanResponse | null>(null);
+  const [branchChoices, setBranchChoices] = useState<Record<number, number>>({});
   const [query, setQuery] = useState<string>("");
   const [inputValue, setInputValue] = useState<string>("");
   const [activeCategory, setActiveCategory] = useState<FilterCategory>("all");
@@ -164,10 +169,65 @@ export function TrailsApp() {
 
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
   const activeAbortRef = useRef<AbortController | null>(null);
+  const abortReasonRef = useRef<"superseded" | "timeout" | null>(null);
   const trailAbortRef = useRef<AbortController | null>(null);
   const clientCacheRef = useRef<Map<string, TravelPlanResponse>>(new Map());
 
   const dict = DICTIONARY[locale];
+
+  // Per-segment (corridor branch) route mixing: lets user pick Part 1 from Alt A, Part 2 from Alt B, etc.
+  const branchAnalysis = useMemo(() => {
+    if (rawPlan?.mode !== "route" || !rawPlan.route) return null;
+    return analyzeRouteBranches(
+      rawPlan.route.alternatives,
+      locale,
+      rawPlan.route.activeRouteIndex
+    );
+  }, [rawPlan, locale]);
+
+  const isCustomMixed = useMemo(() => {
+    if (!branchAnalysis || !rawPlan?.route) return false;
+    const baseIdx = rawPlan.route.activeRouteIndex;
+    return branchAnalysis.slots.some((slot) => {
+      const picked = branchChoices[slot.slotIndex];
+      return picked !== undefined && picked !== baseIdx;
+    });
+  }, [branchAnalysis, branchChoices, rawPlan?.route]);
+
+  const plan: TravelPlanResponse | null = useMemo(() => {
+    if (!rawPlan) return null;
+    if (!isCustomMixed || !branchAnalysis || !rawPlan.route) return rawPlan;
+
+    const composed = composeCustomRouteOption({
+      alternatives: rawPlan.route.alternatives,
+      analysis: branchAnalysis,
+      baseAltIndex: rawPlan.route.activeRouteIndex,
+      branchChoices,
+      locale,
+    });
+    if (!composed) return rawPlan;
+
+    const nextPlaces = composed.places ?? rawPlan.places;
+    const allAltCoords = rawPlan.route.alternatives.flatMap(
+      (a) => a.geometry.coordinates
+    );
+    return {
+      ...rawPlan,
+      places: nextPlaces,
+      bbox: computeBbox(nextPlaces, allAltCoords),
+      route: {
+        ...rawPlan.route,
+        distanceKm: composed.distanceKm,
+        durationMinutes: composed.durationMinutes,
+        speedBasis: composed.speedBasis,
+        geometry: composed.geometry,
+        segments: composed.segments,
+        waypoints: composed.waypoints,
+        cityLoops: composed.cityLoops ?? [],
+        stages: composed.stages ?? [],
+      },
+    };
+  }, [rawPlan, isCustomMixed, branchAnalysis, branchChoices, locale]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -180,12 +240,14 @@ export function TrailsApp() {
   }, [locale]);
 
   const handleClearAll = useCallback(() => {
+    abortReasonRef.current = "superseded";
     activeAbortRef.current?.abort();
     trailAbortRef.current?.abort();
     activeAbortRef.current = null;
     setInputValue("");
     setQuery("");
-    setPlan(null);
+    setRawPlan(null);
+    setBranchChoices({});
     setTrailBuilderActive(false);
     setFocusedCityLoopName(null);
     setActiveCategory("all");
@@ -209,6 +271,7 @@ export function TrailsApp() {
         return;
       }
 
+      abortReasonRef.current = "superseded";
       activeAbortRef.current?.abort();
 
       const cacheKey = `${trimmed.toLowerCase()}::${nextLocale}::${
@@ -217,7 +280,8 @@ export function TrailsApp() {
       const cached = clientCacheRef.current.get(cacheKey);
       if (cached) {
         setQuery(trimmed);
-        setPlan(cached);
+        setRawPlan(cached);
+        setBranchChoices({});
         setActiveCategory("all");
         setTrailBuilderActive(false);
         setFocusedCityLoopName(null);
@@ -232,7 +296,12 @@ export function TrailsApp() {
 
       const controller = new AbortController();
       activeAbortRef.current = controller;
-      const safetyTimer = window.setTimeout(() => controller.abort(), 55_000);
+      abortReasonRef.current = null;
+      // Generous 120s safety cap so multi-stop wander routes never silently drop while computing
+      const safetyTimer = window.setTimeout(() => {
+        abortReasonRef.current = "timeout";
+        controller.abort();
+      }, 120_000);
 
       setLoading(true);
       setError(null);
@@ -263,7 +332,8 @@ export function TrailsApp() {
         }
 
         clientCacheRef.current.set(cacheKey, data);
-        setPlan(data);
+        setRawPlan(data);
+        setBranchChoices({});
         setActiveCategory("all");
         setTrailBuilderActive(false);
         setFocusedCityLoopName(null);
@@ -272,7 +342,19 @@ export function TrailsApp() {
         setHoveredPlaceId(null);
         setVisibleLimit(PAGE_SIZE);
       } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (err instanceof DOMException && err.name === "AbortError") {
+          if (
+            abortReasonRef.current === "timeout" &&
+            activeAbortRef.current === controller
+          ) {
+            setError(
+              nextLocale === "tr"
+                ? "Rota hesaplama zaman aşımına uğradı. Tekrar Ara'ya basarsan hazır olan kısımlardan devam eder."
+                : "Route calculation timed out. Click Search again to resume from cached progress."
+            );
+          }
+          return;
+        }
         if (activeAbortRef.current === controller) {
           setError(DICTIONARY[nextLocale].errorGeneric);
         }
@@ -338,16 +420,19 @@ export function TrailsApp() {
 
   const handleSelectAlternativeRoute = useCallback(
     (nextIndex: number) => {
-      if (!plan?.route) return;
-      if (plan.route.activeRouteIndex === nextIndex && !loading) return;
+      if (!rawPlan?.route) return;
+      if (rawPlan.route.activeRouteIndex === nextIndex && !isCustomMixed && !loading) {
+        return;
+      }
 
-      const targetOpt = plan.route.alternatives[nextIndex];
+      setBranchChoices({});
+      const targetOpt = rawPlan.route.alternatives[nextIndex];
       if (targetOpt && targetOpt.places && targetOpt.places.length > 0) {
         const nextPlaces = targetOpt.places;
-        const allAltCoords = plan.route.alternatives.flatMap(
+        const allAltCoords = rawPlan.route.alternatives.flatMap(
           (a) => a.geometry.coordinates
         );
-        setPlan((prev) => {
+        setRawPlan((prev) => {
           if (!prev?.route) return prev;
           return {
             ...prev,
@@ -375,7 +460,7 @@ export function TrailsApp() {
       }
 
       if (targetOpt && targetOpt.travelMode !== "drive") {
-        setPlan((prev) => {
+        setRawPlan((prev) => {
           if (!prev?.route) return prev;
           return {
             ...prev,
@@ -598,13 +683,29 @@ export function TrailsApp() {
     };
   }, [activeCityLoopBase, cityLoopGeoKey, trailGeoMap, dict.stopsLabel]);
 
+  const handleSelectRouteBranch = useCallback(
+    (slotIndex: number, sourceAltIndex: number) => {
+      setBranchChoices((prev) => ({
+        ...prev,
+        [slotIndex]: sourceAltIndex,
+      }));
+      setFocusedCityLoopName(null);
+      setSelectedPlaceId(null);
+      setHoveredPlaceId(null);
+    },
+    []
+  );
+
   const activeLegs: RouteSegment[] = useMemo(() => {
     if (activeCityLoop) {
       return activeCityLoop.segments;
     }
     if (plan?.mode === "route" && plan.route) {
+      if (plan.route.segments && plan.route.segments.length > 0) {
+        return plan.route.segments;
+      }
       const opt = plan.route.alternatives[plan.route.activeRouteIndex];
-      return opt?.segments ?? plan.route.segments ?? [];
+      return opt?.segments ?? [];
     }
     if (activeCityTrail) {
       return activeCityTrail.segments;
@@ -833,10 +934,10 @@ export function TrailsApp() {
           </div>
         )}
 
-        {/* ACTIVE PLAN CONTENT */}
+        {/* ACTIVE PLAN CONTENT — Single unified scrollable column so places are NEVER squished off-screen! */}
         {plan && (
-          <>
-            <div className="px-4 py-3 border-b border-[var(--border)] bg-[var(--bg)]">
+          <div className="flex-1 min-h-0 overflow-y-auto trails-scroll flex flex-col">
+            <div className="px-4 py-3 border-b border-[var(--border)] bg-[var(--bg)] shrink-0">
               <div className="flex items-center justify-between gap-2 mb-1">
                 <span className="inline-flex items-center gap-1.5 text-[10.5px] uppercase tracking-[0.08em] text-[var(--text-tertiary)] font-medium">
                   {plan.mode === "route" ? (
@@ -1127,7 +1228,8 @@ export function TrailsApp() {
                         contentClassName="flex items-stretch gap-1.5"
                       >
                         {plan.route.alternatives.map((alt, idx) => {
-                          const active = idx === plan.route?.activeRouteIndex;
+                          const active =
+                            !isCustomMixed && idx === plan.route?.activeRouteIndex;
                           const modes: SegmentMode[] =
                             alt.modeCombo && alt.modeCombo.length > 0
                               ? alt.modeCombo
@@ -1187,6 +1289,96 @@ export function TrailsApp() {
                           );
                         })}
                       </HorizontalScroller>
+                    </div>
+                  )}
+
+                  {/* Per-Segment / Branch Route Customization ("Rota Özelleştir") */}
+                  {branchAnalysis && branchAnalysis.slots.length > 0 && (
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2.5">
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--text-primary)]">
+                            {locale === "tr"
+                              ? "Rota Özelleştir (Parça Seçimi)"
+                              : "Customize Route Segments"}
+                          </span>
+                          {isCustomMixed && (
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-[9px] font-semibold">
+                              {locale === "tr" ? "Özel" : "Custom"}
+                            </span>
+                          )}
+                        </div>
+                        {isCustomMixed && (
+                          <button
+                            type="button"
+                            onClick={() => setBranchChoices({})}
+                            className="text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2 cursor-pointer"
+                          >
+                            {locale === "tr" ? "Sıfırla" : "Reset"}
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[10.5px] text-[var(--text-tertiary)] mb-2 leading-snug">
+                        {locale === "tr"
+                          ? "Aşağıdan veya haritadaki kesikli parçalara tıklayarak her bölümü ayrı seçebilirsin."
+                          : "Pick each segment below or click any dashed branch directly on the map."}
+                      </p>
+                      <div className="space-y-1.5">
+                        {branchAnalysis.slots.map((slot, idx) => {
+                          const selectedAlt =
+                            branchChoices[slot.slotIndex] ??
+                            plan.route!.activeRouteIndex;
+                          return (
+                            <div
+                              key={slot.slotIndex}
+                              className="rounded-md bg-[var(--surface-muted)]/60 px-2 py-1.5"
+                            >
+                              <div className="text-[10.5px] font-medium text-[var(--text-secondary)] mb-1 truncate">
+                                <span className="font-mono text-[var(--text-tertiary)] mr-1">
+                                  {idx + 1}.
+                                </span>
+                                {slot.fromName} → {slot.toName}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {slot.branches.map((branch) => {
+                                  const picked =
+                                    branch.sourceAltIndex === selectedAlt;
+                                  return (
+                                    <button
+                                      key={`${slot.slotIndex}-${branch.sourceAltIndex}`}
+                                      type="button"
+                                      onClick={() =>
+                                        handleSelectRouteBranch(
+                                          slot.slotIndex,
+                                          branch.sourceAltIndex
+                                        )
+                                      }
+                                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                                        picked
+                                          ? "bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] font-semibold"
+                                          : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                      }`}
+                                    >
+                                      <span className="truncate max-w-[140px]">
+                                        {branch.label}
+                                      </span>
+                                      <span
+                                        className={`font-mono text-[9.5px] ${
+                                          picked
+                                            ? "opacity-85"
+                                            : "text-[var(--text-tertiary)]"
+                                        }`}
+                                      >
+                                        {formatDistance(branch.distanceKm)}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
 
@@ -1383,22 +1575,24 @@ export function TrailsApp() {
               )}
             </div>
 
-            {/* Category Filter Bar */}
-            <CategoryTabs
-              activeCategory={activeCategory}
-              locale={locale}
-              counts={categoryCounts}
-              totalCount={basePlaces.length}
-              onSelect={(cat) => {
-                setActiveCategory(cat);
-                setSelectedPlaceId(null);
-                setHoveredPlaceId(null);
-                setVisibleLimit(PAGE_SIZE);
-              }}
-            />
+            {/* Category Filter Bar (sticky while scrolling places) */}
+            <div className="sticky top-0 z-20 bg-[var(--bg)] shrink-0">
+              <CategoryTabs
+                activeCategory={activeCategory}
+                locale={locale}
+                counts={categoryCounts}
+                totalCount={basePlaces.length}
+                onSelect={(cat) => {
+                  setActiveCategory(cat);
+                  setSelectedPlaceId(null);
+                  setHoveredPlaceId(null);
+                  setVisibleLimit(PAGE_SIZE);
+                }}
+              />
+            </div>
 
-            {/* Scrollable Places / End-to-End Stage Guide List */}
-            <div className="flex-1 overflow-y-auto trails-scroll px-4 py-3 space-y-2.5">
+            {/* Places / End-to-End Stage Guide List */}
+            <div className="px-4 py-3 space-y-2.5">
               {loading ? (
                 <div className="space-y-2.5" aria-busy="true">
                   {Array.from({ length: 6 }).map((_, idx) => (
@@ -1590,7 +1784,7 @@ export function TrailsApp() {
                 </>
               )}
             </div>
-          </>
+          </div>
         )}
       </aside>
 
@@ -1629,6 +1823,9 @@ export function TrailsApp() {
           locale={locale}
           onSelectPlace={handleSelectFromMap}
           onSelectAlternativeRoute={handleSelectAlternativeRoute}
+          branchSlots={branchAnalysis?.slots}
+          branchChoices={branchChoices}
+          onSelectRouteBranch={handleSelectRouteBranch}
         />
       </section>
     </main>

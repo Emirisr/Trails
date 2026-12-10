@@ -28,6 +28,7 @@ const planCache = new Map<
   string,
   { expiresAt: number; data: TravelPlanResponse }
 >();
+const inflightPlans = new Map<string, Promise<TravelPlanResponse | null>>();
 
 function getCachedPlan(key: string): TravelPlanResponse | null {
   const entry = planCache.get(key);
@@ -147,13 +148,25 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const multiPlan = await buildMultiPointTravelPlan({
-      query,
-      geocodedStops,
-      mode: corridorStyle,
-      locale,
-      activeRouteIndex: routeIndex,
-    });
+    let multiPlan: TravelPlanResponse | null;
+    const existingInflight = inflightPlans.get(cacheKey);
+    if (existingInflight) {
+      multiPlan = await existingInflight;
+    } else {
+      const task = buildMultiPointTravelPlan({
+        query,
+        geocodedStops,
+        mode: corridorStyle,
+        locale,
+        activeRouteIndex: routeIndex,
+      });
+      inflightPlans.set(cacheKey, task);
+      try {
+        multiPlan = await task;
+      } finally {
+        inflightPlans.delete(cacheKey);
+      }
+    }
 
     if (!multiPlan) {
       if (preset === "edirne_oslo" && intent.stops.length === 2) {

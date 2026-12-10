@@ -21,6 +21,7 @@ import {
   formatDuration,
   getCategoryLabel,
 } from "@/lib/i18n";
+import type { RouteBranchSlot } from "@/lib/route-composer";
 import {
   CATEGORY_COLOR_MAP,
   SEGMENT_COLOR_MAP,
@@ -138,6 +139,9 @@ interface TravelMapProps {
   locale: Locale;
   onSelectPlace: (place: VerifiedPlace) => void;
   onSelectAlternativeRoute?: (routeIndex: number) => void;
+  branchSlots?: RouteBranchSlot[];
+  branchChoices?: Record<number, number>;
+  onSelectRouteBranch?: (slotIndex: number, sourceAltIndex: number) => void;
 }
 
 function createPlacePopup(
@@ -752,6 +756,9 @@ export function TravelMap({
   locale,
   onSelectPlace,
   onSelectAlternativeRoute,
+  branchSlots,
+  branchChoices,
+  onSelectRouteBranch,
 }: TravelMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -768,6 +775,7 @@ export function TravelMap({
   const localeRef = useRef<Locale>(locale);
   const onSelectRef = useRef(onSelectPlace);
   const onAltRouteRef = useRef(onSelectAlternativeRoute);
+  const onRouteBranchRef = useRef(onSelectRouteBranch);
 
   useEffect(() => {
     allPlacesRef.current = plan?.places ?? [];
@@ -781,6 +789,10 @@ export function TravelMap({
   useEffect(() => {
     onAltRouteRef.current = onSelectAlternativeRoute;
   }, [onSelectAlternativeRoute]);
+
+  useEffect(() => {
+    onRouteBranchRef.current = onSelectRouteBranch;
+  }, [onSelectRouteBranch]);
 
   const dict = DICTIONARY[locale];
 
@@ -863,20 +875,41 @@ export function TravelMap({
       // 1) Intercity Route OR Active Dynamic City Trail
       if (plan.mode === "route" && plan.route) {
         const activeOpt = plan.route.alternatives[plan.route.activeRouteIndex];
-        const segs = activeOpt?.segments ?? plan.route.segments ?? [];
+        const segs =
+          plan.route.segments && plan.route.segments.length > 0
+            ? plan.route.segments
+            : activeOpt?.segments ?? [];
         const hasWeldedCitySegs = segs.some((s) => s.context === "city");
 
-        const inactiveFeatures = plan.route.alternatives
-          .map((alt, idx) => ({ alt, idx }))
-          .filter(
-            ({ alt, idx }) =>
-              idx !== plan.route?.activeRouteIndex && alt.travelMode === "drive"
-          )
-          .map(({ alt, idx }) => ({
-            type: "Feature" as const,
-            properties: { routeIndex: idx },
-            geometry: alt.geometry,
-          }));
+        // When per-segment branch customization is available, render each non-selected branch
+        // individually so clicking a dashed segment swaps ONLY that part (not the entire route!).
+        const inactiveFeatures: GeoJSON.Feature[] =
+          branchSlots && branchSlots.length > 0
+            ? branchSlots.flatMap((slot) => {
+                const selectedAltForSlot =
+                  branchChoices?.[slot.slotIndex] ?? plan.route!.activeRouteIndex;
+                return slot.branches
+                  .filter((b) => b.sourceAltIndex !== selectedAltForSlot)
+                  .map((b) => ({
+                    type: "Feature" as const,
+                    properties: {
+                      routeIndex: b.sourceAltIndex,
+                      slotIndex: slot.slotIndex,
+                    },
+                    geometry: b.geometry,
+                  }));
+              })
+            : plan.route.alternatives
+                .map((alt, idx) => ({ alt, idx }))
+                .filter(
+                  ({ alt, idx }) =>
+                    idx !== plan.route?.activeRouteIndex && alt.travelMode === "drive"
+                )
+                .map(({ alt, idx }) => ({
+                  type: "Feature" as const,
+                  properties: { routeIndex: idx },
+                  geometry: alt.geometry,
+                }));
 
         // When focusing on a single city loop, keep the full continuous intercity backbone visible in subtle context!
         const focusedContextFeatures: GeoJSON.Feature[] = activeCityLoop
@@ -884,7 +917,7 @@ export function TravelMap({
               {
                 type: "Feature" as const,
                 properties: { routeIndex: plan.route.activeRouteIndex },
-                geometry: activeOpt?.geometry ?? plan.route.geometry,
+                geometry: plan.route.geometry ?? activeOpt?.geometry,
               },
             ]
           : inactiveFeatures;
@@ -1149,9 +1182,9 @@ export function TravelMap({
         plan.mode === "route" && plan.route
           ? activeCityLoop
             ? activeCityLoop.segments
-            : plan.route.alternatives[plan.route.activeRouteIndex]?.segments ??
-              plan.route.segments ??
-              []
+            : plan.route.segments && plan.route.segments.length > 0
+            ? plan.route.segments
+            : plan.route.alternatives[plan.route.activeRouteIndex]?.segments ?? []
           : activeCityTrail && cityTransportMode === "transit"
           ? activeCityTrail.segments
           : [];
@@ -1244,6 +1277,8 @@ export function TravelMap({
       theme,
       dict,
       locale,
+      branchSlots,
+      branchChoices,
     ]
   );
 
@@ -1333,7 +1368,19 @@ export function TravelMap({
         ],
       });
       if (pinHits.length > 0) return;
-      const routeIdx = Number(e.features?.[0]?.properties?.routeIndex);
+      const props = e.features?.[0]?.properties;
+      const routeIdx = Number(props?.routeIndex);
+      const rawSlot = props?.slotIndex;
+      if (
+        rawSlot !== undefined &&
+        rawSlot !== null &&
+        Number.isFinite(Number(rawSlot)) &&
+        Number.isFinite(routeIdx) &&
+        onRouteBranchRef.current
+      ) {
+        onRouteBranchRef.current(Number(rawSlot), routeIdx);
+        return;
+      }
       if (Number.isFinite(routeIdx)) {
         onAltRouteRef.current?.(routeIdx);
       }
@@ -1578,8 +1625,10 @@ export function TravelMap({
   const activeIntercityModes: SegmentMode[] = (() => {
     if (plan?.mode !== "route" || !plan.route) return ["drive"];
     const opt = plan.route.alternatives[plan.route.activeRouteIndex];
-    if (opt?.modeCombo && opt.modeCombo.length > 0) return opt.modeCombo;
-    const segs = opt?.segments ?? plan.route.segments ?? [];
+    const segs =
+      plan.route.segments && plan.route.segments.length > 0
+        ? plan.route.segments
+        : opt?.segments ?? [];
     if (segs.length > 0) {
       const uniq: SegmentMode[] = [];
       for (const s of segs) {
@@ -1587,6 +1636,7 @@ export function TravelMap({
       }
       return uniq;
     }
+    if (opt?.modeCombo && opt.modeCombo.length > 0) return opt.modeCombo;
     if (opt?.travelMode === "flight") return ["flight"];
     if (opt?.travelMode === "train") return ["train"];
     if (opt?.travelMode === "hybrid") return ["drive", "train"];

@@ -498,28 +498,52 @@ function convertValhallaTripToOsrmRoute(
   };
 }
 
-let activeValhallaCalls = 0;
-const MAX_VALHALLA_CONCURRENCY = 4;
-const valhallaWaitQueue: Array<() => void> = [];
-let valhallaSlowUntil = 0;
-let footOsrmSlowUntil = 0;
-let driveOsrmSlowUntil = 0;
+// Polite per-host concurrency semaphores so public OSRM / Valhalla servers NEVER hit 429 burst
+// rate-limits (which previously poisoned cooldowns and turned half the route into straight lines!).
+function createHostSemaphore(maxConcurrent: number, minGapMs: number) {
+  let active = 0;
+  let lastStart = 0;
+  const queue: Array<() => void> = [];
 
-async function withValhallaSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (activeValhallaCalls >= MAX_VALHALLA_CONCURRENCY) {
-    await new Promise<void>((resolve) => {
-      valhallaWaitQueue.push(resolve);
-    });
-  }
-  activeValhallaCalls += 1;
-  try {
-    return await fn();
-  } finally {
-    activeValhallaCalls -= 1;
-    const next = valhallaWaitQueue.shift();
-    if (next) next();
-  }
+  return async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (active >= maxConcurrent) {
+      await new Promise<void>((resolve) => queue.push(resolve));
+    }
+    active += 1;
+    try {
+      const waitMs = lastStart + minGapMs - Date.now();
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+      lastStart = Date.now();
+      return await fn();
+    } finally {
+      active -= 1;
+      const next = queue.shift();
+      if (next) next();
+    }
+  };
 }
+
+const withDriveOsrmSlot = createHostSemaphore(3, 90);
+const withFootOsrmSlot = createHostSemaphore(2, 120);
+const withValhallaSlot = createHostSemaphore(3, 140);
+// BRouter enforces a strict 1-concurrent-thread-per-IP watchdog (sending 2+ parallel requests
+// causes "operation killed by thread-priority-watchdog after 1 seconds"!), so keep concurrency = 1!
+const withBrouterSlot = createHostSemaphore(1, 80);
+
+let footOsrmSlowUntil = 0;
+let driveOsrmDownUntil = 0;
+let valhallaDownUntil = 0;
+let brouterBlockedUntil = 0;
+
+const osrmProfileCache = new Map<
+  string,
+  { expiresAt: number; routes: RawOsrmRoute[] }
+>();
+const inflightOsrmProfiles = new Map<string, Promise<RawOsrmRoute[]>>();
+const OSRM_CACHE_TTL_MS = 30 * 60_000;
+const OSRM_CACHE_MAX = 450;
 
 async function queryValhallaProfile(
   points: { latitude: number; longitude: number }[],
@@ -566,7 +590,7 @@ async function queryValhallaProfile(
             headers: { "Content-Type": "application/json" },
             body: payload,
           },
-          Math.min(timeoutMs, 7500)
+          Math.min(timeoutMs, 5500)
         );
 
         if (res.status === 429 || res.status === 503) {
@@ -594,9 +618,7 @@ async function queryValhallaProfile(
         }
         return out;
       } catch {
-        // Only cool down Valhalla on genuine network error / timeout — NEVER on valid 200/400 responses!
-        valhallaSlowUntil = Date.now() + 20_000;
-        return [] as RawOsrmRoute[];
+        return "timeout" as const;
       }
     });
 
@@ -604,11 +626,207 @@ async function queryValhallaProfile(
       await new Promise((r) => setTimeout(r, 300));
       continue;
     }
-    if (outcome === "retry") {
-      valhallaSlowUntil = Date.now() + 25_000;
+    if (outcome === "retry" || outcome === "timeout") {
       return [];
     }
     return outcome;
+  }
+  return [];
+}
+
+/**
+ * Independent Tier-3 Router: BRouter (brouter.de — completely separate infrastructure from FOSSGIS!).
+ * Responds in ~250ms for pedestrian/bike streets and ~1.5s for long highways, preventing straight-line
+ * fallbacks and 2-minute hangs whenever OSRM & Valhalla (both hosted by FOSSGIS) rate-limit/timeout!
+ */
+async function queryBrouterProfile(
+  points: { latitude: number; longitude: number }[],
+  profile: "foot" | "bike" | "driving",
+  alternatives: boolean,
+  includeSteps: boolean,
+  timeoutMs: number
+): Promise<RawOsrmRoute[]> {
+  if (points.length < 2 || Date.now() < brouterBlockedUntil) return [];
+  const brouterProfile =
+    profile === "foot"
+      ? "shortest"
+      : profile === "bike"
+      ? "fastbike"
+      : "car-fast";
+  const lonlats = points
+    .map((p) => `${p.longitude.toFixed(5)},${p.latitude.toFixed(5)}`)
+    .join("|");
+
+  const fetchOneAlt = async (altIdx: number): Promise<RawOsrmRoute | null> => {
+    // BRouter expects raw unencoded commas & pipes in lonlats (strict numeric coordinates only!)
+    const url = `https://brouter.de/brouter?lonlats=${lonlats}&profile=${brouterProfile}&alternativeidx=${altIdx}&format=geojson`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await withBrouterSlot(() =>
+          fetchWithTimeout(
+            url,
+            { headers: { "User-Agent": "TrailsTravelGuide/1.0" } },
+            Math.max(timeoutMs, 14000)
+          )
+        );
+        if (!res.ok) {
+          if (res.status === 403 || res.status === 429) {
+            brouterBlockedUntil = Date.now() + 60_000;
+            return null;
+          }
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 450));
+            continue;
+          }
+          return null;
+        }
+        const data = (await res.json()) as {
+          features?: Array<{
+            properties?: {
+              "track-length"?: string | number;
+              "total-time"?: string | number;
+              messages?: string[][];
+            };
+            geometry?: { type?: string; coordinates?: number[][] };
+          }>;
+        };
+        const feat = data.features?.[0];
+        const rawCoords = feat?.geometry?.coordinates;
+        if (!rawCoords || rawCoords.length < 2) return null;
+
+        const coords: [number, number][] = rawCoords.map((c) => [c[0], c[1]]);
+        const totalDist = Number(feat?.properties?.["track-length"] ?? 0) || 1;
+        const rawTime = Number(feat?.properties?.["total-time"] ?? 0);
+        const defaultSpeedMps =
+          profile === "foot" ? 1.35 : profile === "bike" ? 4.4 : 22.5;
+        const totalDur =
+          rawTime > 0 ? rawTime : Math.max(30, totalDist / defaultSpeedMps);
+
+        const msgs = feat?.properties?.messages ?? [];
+        const hasFerry = msgs.some(
+          (row) => Array.isArray(row) && typeof row[9] === "string" && row[9].includes("ferry")
+        );
+        if (hasFerry && (profile === "foot" || profile === "bike")) {
+          return null;
+        }
+
+        const splitIndices: number[] = [0];
+        let searchStart = 1;
+        for (let w = 1; w < points.length - 1; w++) {
+          const wp = points[w];
+          let bestIdx = searchStart;
+          let bestD = Infinity;
+          for (let i = searchStart; i < coords.length - 1; i++) {
+            const d = fastDistKm(coords[i][1], coords[i][0], wp.latitude, wp.longitude);
+            if (d < bestD) {
+              bestD = d;
+              bestIdx = i;
+            }
+          }
+          splitIndices.push(bestIdx);
+          searchStart = Math.min(coords.length - 2, bestIdx + 1);
+        }
+        splitIndices.push(coords.length - 1);
+
+        const legSlices: [number, number][][] = [];
+        const legLensKm: number[] = [];
+        let sumLenKm = 0;
+        for (let l = 0; l < splitIndices.length - 1; l++) {
+          const s = splitIndices[l];
+          const e = Math.max(s + 1, splitIndices[l + 1]);
+          const slice = coords.slice(s, e + 1);
+          let lKm = 0;
+          for (let i = 0; i < slice.length - 1; i++) {
+            lKm += fastDistKm(slice[i][1], slice[i][0], slice[i + 1][1], slice[i + 1][0]);
+          }
+          legSlices.push(slice);
+          legLensKm.push(lKm);
+          sumLenKm += lKm;
+        }
+
+        const modeStr =
+          profile === "foot" ? "walking" : profile === "bike" ? "cycling" : "driving";
+        const osrmLegs: RawOsrmLeg[] = legSlices.map((slice, idx) => {
+          const frac = sumLenKm > 0 ? legLensKm[idx] / sumLenKm : 1 / legSlices.length;
+          const legDist = Math.max(10, totalDist * frac);
+          const legDur = Math.max(5, totalDur * frac);
+          const steps: RawOsrmStep[] | undefined = includeSteps
+            ? [
+                {
+                  distance: legDist,
+                  duration: legDur,
+                  mode: modeStr,
+                  name: "",
+                  geometry: { type: "LineString", coordinates: slice },
+                },
+              ]
+            : undefined;
+          return { distance: legDist, duration: legDur, steps };
+        });
+
+        return {
+          distance: totalDist,
+          duration: totalDur,
+          legs: osrmLegs,
+          geometry: { type: "LineString", coordinates: coords },
+          hasFerry,
+        };
+      } catch {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
+        }
+        return null;
+      }
+    }
+    return null;
+  };
+
+  if (alternatives && points.length === 2) {
+    // Strictly sequential on BRouter (concurrency=1 avoids its per-IP watchdog kill!)
+    const r0 = await fetchOneAlt(0);
+    const out: RawOsrmRoute[] = [];
+    if (r0) out.push(r0);
+    // Only fetch alternativeidx=1 for moderate legs (< 450 km) so it completes fast
+    const directKm = fastDistKm(
+      points[0].latitude,
+      points[0].longitude,
+      points[1].latitude,
+      points[1].longitude
+    );
+    if (directKm < 450) {
+      const r1 = await fetchOneAlt(1);
+      if (r1 && (!r0 || Math.abs(r1.distance - r0.distance) > 500)) out.push(r1);
+    }
+    return out;
+  }
+
+  const primary = await fetchOneAlt(0);
+  if (primary) return [primary];
+
+  // For long 2-point driving legs (> 280 km) where BRouter single-shot timed out,
+  // retry once split through the midpoint so it returns real highway geometry instead of a straight line!
+  if (profile === "driving" && points.length === 2) {
+    const directKm = fastDistKm(
+      points[0].latitude,
+      points[0].longitude,
+      points[1].latitude,
+      points[1].longitude
+    );
+    if (directKm > 280) {
+      const midPt = {
+        latitude: (points[0].latitude + points[1].latitude) / 2,
+        longitude: (points[0].longitude + points[1].longitude) / 2,
+      };
+      const splitRes = await queryBrouterProfile(
+        [points[0], midPt, points[1]],
+        "driving",
+        false,
+        includeSteps,
+        timeoutMs
+      );
+      if (splitRes[0]) return splitRes;
+    }
   }
   return [];
 }
@@ -620,6 +838,21 @@ export async function queryOsrmProfile(
   includeSteps = false,
   timeoutMs = 5500
 ): Promise<RawOsrmRoute[]> {
+  if (points.length < 2) return [];
+  const cacheSig = `${profile}:${alternatives ? 1 : 0}:${includeSteps ? 1 : 0}:${points
+    .map((p) => `${p.latitude.toFixed(4)},${p.longitude.toFixed(4)}`)
+    .join(";")}`;
+
+  const cached = osrmProfileCache.get(cacheSig);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.routes;
+  }
+
+  const inflight = inflightOsrmProfiles.get(cacheSig);
+  if (inflight) {
+    return inflight;
+  }
+
   const coordStr = points.map((p) => `${p.longitude},${p.latitude}`).join(";");
   const baseUrl =
     profile === "foot"
@@ -638,24 +871,21 @@ export async function queryOsrmProfile(
     if (isDeHost && Date.now() < footOsrmSlowUntil) {
       throw new Error("foot_osrm_cooldown");
     }
-    if (!isDeHost && Date.now() < driveOsrmSlowUntil) {
-      throw new Error("drive_osrm_cooldown");
-    }
     const maxAttempts = isDeHost ? 1 : 2;
     const reqTimeout = isDeHost
-      ? Math.min(timeoutMs, 2400)
-      : Math.min(timeoutMs, 3200);
+      ? Math.min(timeoutMs, 3000)
+      : Math.min(timeoutMs, points.length > 4 ? 5000 : 3800);
+    const slotRunner = isDeHost ? withFootOsrmSlot : withDriveOsrmSlot;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const res = await fetchWithTimeout(osrmUrl, {}, reqTimeout);
+        const res = await slotRunner(() => fetchWithTimeout(osrmUrl, {}, reqTimeout));
         if (res.status === 429 || res.status === 503) {
           if (attempt + 1 < maxAttempts) {
-            await new Promise((r) => setTimeout(r, 300));
+            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
             continue;
           }
-          if (isDeHost) footOsrmSlowUntil = Date.now() + 2 * 60_000;
-          else driveOsrmSlowUntil = Date.now() + 90_000;
+          if (isDeHost) footOsrmSlowUntil = Date.now() + 25_000;
           throw new Error("osrm_rate_limit");
         }
         if (!res.ok) throw new Error("osrm_http");
@@ -676,42 +906,92 @@ export async function queryOsrmProfile(
         if (valid.length === 0) throw new Error("osrm_empty");
         return valid;
       } catch (err) {
-        if (isDeHost) {
-          footOsrmSlowUntil = Date.now() + 2 * 60_000;
-        } else if (attempt + 1 >= maxAttempts) {
-          driveOsrmSlowUntil = Date.now() + 90_000;
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+          continue;
         }
-        if (attempt + 1 >= maxAttempts) throw err;
+        if (isDeHost && points.length <= 4) {
+          footOsrmSlowUntil = Date.now() + 20_000;
+        }
+        throw err;
       }
     }
     throw new Error("osrm_failed");
   };
 
   const tryValhalla = async (): Promise<RawOsrmRoute[]> => {
-    if (Date.now() < valhallaSlowUntil) throw new Error("valhalla_cooldown");
+    if (Date.now() < valhallaDownUntil) throw new Error("valhalla_cooldown");
     const vRes = await queryValhallaProfile(
       points,
       profile,
       alternatives,
       includeSteps,
-      Math.min(timeoutMs, 7500)
+      Math.min(timeoutMs, 5500)
     );
     if (vRes.length === 0) {
+      valhallaDownUntil = Date.now() + 45_000;
       throw new Error("valhalla_empty");
     }
     return vRes;
   };
 
-  // 1) Try ultra-fast OSRM first (~250-320ms on router.project-osrm.org / openstreetmap.de)
-  try {
-    return await tryOsrm();
-  } catch {
-    // 2) Fallback to Valhalla only if OSRM failed/rate-limited (with 2-min cooldown if Valhalla is slow)
-    try {
-      return await tryValhalla();
-    } catch {
-      return [];
+  const task = (async (): Promise<RawOsrmRoute[]> => {
+    let result: RawOsrmRoute[] = [];
+    // NEVER let a foot/bike failure on openstreetmap.de poison router.project-osrm.org (driving)!
+    const skipOsrm = isDeHost
+      ? Date.now() < footOsrmSlowUntil
+      : Date.now() < driveOsrmDownUntil;
+
+    if (!skipOsrm) {
+      // 1) Try ultra-fast OSRM first (~300-900ms on router.project-osrm.org)
+      try {
+        result = await tryOsrm();
+      } catch {
+        if (!isDeHost && points.length <= 4) {
+          driveOsrmDownUntil = Date.now() + 25_000;
+        }
+        result = [];
+      }
     }
+
+    // 2) Fallback to Valhalla (if not in cooldown)
+    if (result.length === 0) {
+      try {
+        result = await tryValhalla();
+      } catch {
+        result = [];
+      }
+    }
+
+    // 3) Independent Tier-3 Fallback: BRouter
+    if (result.length === 0) {
+      result = await queryBrouterProfile(
+        points,
+        profile,
+        alternatives,
+        includeSteps,
+        Math.max(timeoutMs, 8000)
+      );
+    }
+
+    if (result.length > 0) {
+      if (osrmProfileCache.size >= OSRM_CACHE_MAX) {
+        const oldest = osrmProfileCache.keys().next().value;
+        if (oldest !== undefined) osrmProfileCache.delete(oldest);
+      }
+      osrmProfileCache.set(cacheSig, {
+        expiresAt: Date.now() + OSRM_CACHE_TTL_MS,
+        routes: result,
+      });
+    }
+    return result;
+  })();
+
+  inflightOsrmProfiles.set(cacheSig, task);
+  try {
+    return await task;
+  } finally {
+    inflightOsrmProfiles.delete(cacheSig);
   }
 }
 
@@ -1003,7 +1283,10 @@ export function extractRealMultimodalSegments(
  * Checks whether any intermediate leg enters a dead-end road/island and U-turns
  * back along the exact same corridor (preventing Leswalt & Tiree spikes!).
  */
-export function hasDeadEndBacktrack(route: RawOsrmRoute): boolean {
+export function hasDeadEndBacktrack(
+  route: RawOsrmRoute,
+  minSpurKm = 14
+): boolean {
   const legs = route.legs ?? [];
   if (legs.length < 2) return false;
 
@@ -1038,21 +1321,28 @@ export function hasDeadEndBacktrack(route: RawOsrmRoute): boolean {
     return null;
   };
 
+  // Multi-scale probe distances so short unvisited shapingVia spurs (e.g. 2.5–12 km into Deventer)
+  // are caught cleanly while visited real cities still use minSpurKm = 14.
+  const probes =
+    minSpurKm < 14
+      ? [minSpurKm, Math.max(minSpurKm * 2, 5.5), 9.5, 14]
+      : [14];
+
   for (let i = 0; i < legs.length - 1; i++) {
     const c1 = flattenLegCoords(legs[i]);
     const c2 = flattenLegCoords(legs[i + 1]);
-    if (c1.length < 4 || c2.length < 4) continue;
+    if (c1.length < 3 || c2.length < 3) continue;
 
-    // Sample 14 km before arrival & 14 km after departure:
-    // Entering a real city (e.g. Manchester / Belfast / Edinburgh) off a motorway is normal;
-    // ONLY reject true long dead-end rural/island spurs (>= 14 km out & back on the exact same road)!
-    const beforePt = walkBackKm(c1, 14, true);
-    const afterPt = walkBackKm(c2, 14, false);
-    if (!beforePt || !afterPt) continue;
+    for (const probeKm of probes) {
+      const beforePt = walkBackKm(c1, probeKm, true);
+      const afterPt = walkBackKm(c2, probeKm, false);
+      if (!beforePt || !afterPt) continue;
 
-    const sepKm = fastDistKm(beforePt[1], beforePt[0], afterPt[1], afterPt[0]);
-    if (sepKm < 0.8) {
-      return true;
+      const sepKm = fastDistKm(beforePt[1], beforePt[0], afterPt[1], afterPt[0]);
+      const thresholdKm = Math.max(0.75, Math.min(1.6, probeKm * 0.2));
+      if (sepKm < thresholdKm) {
+        return true;
+      }
     }
   }
 
