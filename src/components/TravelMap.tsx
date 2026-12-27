@@ -142,6 +142,13 @@ interface TravelMapProps {
   branchSlots?: RouteBranchSlot[];
   branchChoices?: Record<number, number>;
   onSelectRouteBranch?: (slotIndex: number, sourceAltIndex: number) => void;
+  onViewportApproach?: (viewport: {
+    zoom: number;
+    minLng: number;
+    minLat: number;
+    maxLng: number;
+    maxLat: number;
+  }) => void;
 }
 
 function createPlacePopup(
@@ -242,18 +249,28 @@ function createPlacePopup(
   addrSpan.style.textOverflow = "ellipsis";
   addrSpan.style.whiteSpace = "nowrap";
 
-  const locationHint =
-    place.address &&
-    place.city &&
-    place.address.toLowerCase() !== place.city.toLowerCase()
-      ? place.address
-      : [place.city, place.country].filter(Boolean).join(", ") || place.address;
-  const queryText = locationHint ? `${place.name}, ${locationHint}` : place.name;
+  const urlParts: string[] = [place.name.trim()];
+  const addrTrim = place.address?.trim();
+  const cityTrim = place.city?.trim();
+  const countryTrim = place.country?.trim();
+  if (addrTrim && addrTrim.toLowerCase() !== place.name.trim().toLowerCase()) {
+    urlParts.push(addrTrim);
+  }
+  if (cityTrim && !urlParts.some((p) => p.toLowerCase().includes(cityTrim.toLowerCase()))) {
+    urlParts.push(cityTrim);
+  }
+  if (
+    countryTrim &&
+    !urlParts.some((p) => p.toLowerCase().includes(countryTrim.toLowerCase()))
+  ) {
+    urlParts.push(countryTrim);
+  }
+  const queryText = urlParts.join(", ");
 
   const mapsLink = document.createElement("a");
-  mapsLink.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+  mapsLink.href = `https://www.google.com/maps/search/${encodeURIComponent(
     queryText
-  )}`;
+  )}/@${place.latitude.toFixed(6)},${place.longitude.toFixed(6)},17z`;
   mapsLink.target = "_blank";
   mapsLink.rel = "noopener noreferrer";
   mapsLink.textContent = dict.openInMaps;
@@ -759,6 +776,7 @@ export function TravelMap({
   branchSlots,
   branchChoices,
   onSelectRouteBranch,
+  onViewportApproach,
 }: TravelMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -776,6 +794,7 @@ export function TravelMap({
   const onSelectRef = useRef(onSelectPlace);
   const onAltRouteRef = useRef(onSelectAlternativeRoute);
   const onRouteBranchRef = useRef(onSelectRouteBranch);
+  const onViewportApproachRef = useRef(onViewportApproach);
 
   useEffect(() => {
     allPlacesRef.current = plan?.places ?? [];
@@ -793,6 +812,10 @@ export function TravelMap({
   useEffect(() => {
     onRouteBranchRef.current = onSelectRouteBranch;
   }, [onSelectRouteBranch]);
+
+  useEffect(() => {
+    onViewportApproachRef.current = onViewportApproach;
+  }, [onViewportApproach]);
 
   const dict = DICTIONARY[locale];
 
@@ -1310,6 +1333,21 @@ export function TravelMap({
 
     map.on("style.load", markReady);
     map.on("load", markReady);
+
+    map.on("moveend", () => {
+      const cb = onViewportApproachRef.current;
+      if (!cb) return;
+      const zoom = map.getZoom();
+      if (zoom < 10.2) return;
+      const b = map.getBounds();
+      cb({
+        zoom,
+        minLng: b.getWest(),
+        minLat: b.getSouth(),
+        maxLng: b.getEast(),
+        maxLat: b.getNorth(),
+      });
+    });
 
     map.on("error", () => {
       if (!fallbackAppliedRef.current && !styleReadyRef.current) {

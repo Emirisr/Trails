@@ -144,6 +144,7 @@ export interface VerifiedPlace {
     | "nominatim"
     | "photon"
     | "wikipedia"
+    | "wikivoyage"
     | "osm"
     | "curated";
 }

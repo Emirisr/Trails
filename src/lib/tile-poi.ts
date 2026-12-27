@@ -147,23 +147,23 @@ const SUBCLASS_CATEGORY_MAP: Record<string, { cat: CategoryId; score: number }> 
   gallery: { cat: "museum", score: 14 },
   art_gallery: { cat: "museum", score: 15 },
   arts_centre: { cat: "museum", score: 14 },
-  // Seyir Noktaları / Viewpoints & Iconic Urban Parks
-  viewpoint: { cat: "viewpoint", score: 17 },
-  waterfall: { cat: "viewpoint", score: 20 },
-  beach: { cat: "viewpoint", score: 14 },
-  park: { cat: "viewpoint", score: 14 },
-  garden: { cat: "viewpoint", score: 14 },
-  botanical_garden: { cat: "viewpoint", score: 17 },
-  // Restoranlar / Standout Restaurants & Culinary Institutions (strictly rank-gated!)
-  restaurant: { cat: "eat", score: 12 },
-  pastry: { cat: "eat", score: 12 },
-  biergarten: { cat: "eat", score: 14 },
-  // Kafe & Bar / Standout Cafés, Historic Pubs & Breweries (strictly rank-gated!)
-  cafe: { cat: "drink", score: 12 },
-  bar: { cat: "drink", score: 11 },
-  pub: { cat: "drink", score: 13 },
-  winery: { cat: "drink", score: 16 },
-  brewery: { cat: "drink", score: 16 },
+  // Seyir Noktaları / Viewpoints & Iconic Urban Parks (strictly gated & never overpowering museums/landmarks!)
+  viewpoint: { cat: "viewpoint", score: 13 },
+  waterfall: { cat: "viewpoint", score: 19 },
+  beach: { cat: "viewpoint", score: 13 },
+  park: { cat: "viewpoint", score: 10 },
+  garden: { cat: "viewpoint", score: 11 },
+  botanical_garden: { cat: "viewpoint", score: 16 },
+  // Restoranlar / Standout Restaurants & Culinary Institutions (fallback behind Wikivoyage + Overpass!)
+  restaurant: { cat: "eat", score: 10 },
+  pastry: { cat: "eat", score: 10 },
+  biergarten: { cat: "eat", score: 12 },
+  // Kafe & Bar / Standout Cafés, Historic Pubs & Breweries (fallback behind Wikivoyage + Overpass!)
+  cafe: { cat: "drink", score: 10 },
+  bar: { cat: "drink", score: 9 },
+  pub: { cat: "drink", score: 11 },
+  winery: { cat: "drink", score: 15 },
+  brewery: { cat: "drink", score: 15 },
   // Alışveriş & Pazarlar / Historic Bazaars & Landmark Markets (NEVER corner markets/bakkals or generic bookstores!)
   marketplace: { cat: "shopping", score: 16 },
   antiques: { cat: "shopping", score: 13 },
@@ -221,6 +221,12 @@ const GENERIC_LOCAL_MONUMENT_PATTERN =
 const STATUE_OR_MINOR_ART_PATTERN =
   /(heykeli|heykel\b|büstü|büst\b|statue|sculpture|bust of|monument|anıtı|anıt\b|çeşmesi|çeşme\b|fountain|plaque|rölyef|atölye\b|çerçeve|matbaa|reklam)/i;
 
+const FAKE_OR_CROWD_VIEWPOINT_PATTERN =
+  /(great view|nice view|good view|best view|beautiful view|view of|view on|viewpoint$|skyline view|photo spot|selfie spot|sunset spot|blick auf|aussicht auf|aussichtspunkt$|forum romanum view|exilvorstand|193\d|194\d|modul[aá]rn[ií]|parco che non)/i;
+
+const REAL_VIEWPOINT_STRUCTURE_PATTERN =
+  /(tower|turm\b|kule|kulesi|observatory|observation deck|terrazza|belvedere|skydeck|panoramapunkt|main tower|eiffel|galata|spire|citadel|fortress|kale\b|kalesi|hill\b|tepesi|tepe\b|cliff|lighthouse|feneri)/i;
+
 function passesQualityGate(
   sub: string,
   cls: string,
@@ -235,7 +241,7 @@ function passesQualityGate(
   // In Turkish mode, reject raw unlocalized English crowd-tagged OSM names like "Tombs Museum"
   if (
     locale === "tr" &&
-    /\b(tombs museum|museum of|view of|sunset spot|stairs|gecidi)\b/i.test(name)
+    /\b(tombs museum|museum of|view of|view on|great view|sunset spot|stairs|gecidi)\b/i.test(name)
   ) {
     return false;
   }
@@ -247,20 +253,27 @@ function passesQualityGate(
     return false;
   }
 
-  // Parks & Gardens: ONLY accept genuinely iconic / major parks
+  // Viewpoints: STRICTLY reject amateur/crowd-tagged fake viewpoints ("Great view on Frankfurt Skyline", "Forum Romanum view")!
+  // Only genuine architectural observation towers, official terraces & famous overlooks pass from vector tiles.
+  if (sub === "viewpoint" || cls === "viewpoint") {
+    if (FAKE_OR_CROWD_VIEWPOINT_PATTERN.test(name)) return false;
+    return REAL_VIEWPOINT_STRUCTURE_PATTERN.test(name) && numRank <= 6;
+  }
+
+  // Parks & Gardens: ONLY accept genuinely iconic world/city parks or botanical gardens (NEVER random neighborhood parks!)
   if (sub === "park" || cls === "park") {
-    if (ICONIC_PARK_PATTERN.test(name)) return true;
-    return numRank <= 1;
+    if (FAKE_OR_CROWD_VIEWPOINT_PATTERN.test(name)) return false;
+    return ICONIC_PARK_PATTERN.test(name);
   }
 
   if (sub === "garden") {
     if (
       ICONIC_PARK_PATTERN.test(name) ||
-      /botanik|botanical|royal|palace|saray|imperial|castle|kale|schloss/i.test(name)
+      /botanik|botanical|palmengarten|royal|palace|saray|imperial|castle|kale|schloss/i.test(name)
     ) {
       return true;
     }
-    return numRank <= 2;
+    return false;
   }
 
   // Museums & Galleries: NEVER accept statues, busts, or bare person names like "Yaşar Kemal"!
@@ -296,7 +309,9 @@ function passesQualityGate(
     return numRank <= 2 && /antika|antique|çarşı|pasaj/i.test(name);
   }
 
-  // Restaurants, Cafes, Bars, Pubs: ULTRA-STRICT prominence gate so unknown corner shops NEVER flood the list!
+  // Restaurants, Cafes, Bars, Pubs: NEVER pull unverified/closed neighborhood venues blindly from vector tiles!
+  // Vector tiles lack website/opening_hours/wikidata tags (which caused closed 6-review spots like Caffè Ceccarelli
+  // and wrong-category spots like Casina delle Rose to leak). Live dining comes from Overpass + Wikivoyage cross-check!
   if (
     sub === "restaurant" ||
     sub === "pastry" ||
@@ -305,17 +320,7 @@ function passesQualityGate(
     sub === "bar" ||
     sub === "pub"
   ) {
-    // Reject obvious low-value neighborhood eateries / generic kebab & fast-food stalls
-    if (
-      /(döner|tantuni|kokoreç|midye|kumpir|waffle|tostçu|çorbacı|pideci|lahmacun|pilavcı|börek|poğaça|pastanesi|fırını|ekmek|kebap salonu|ocakbaşı|cafe & bistro|kafe\b|pub & grill|imbiss|dönerhaus|pizzeria|kebab|fast food|takeaway|bäckerei|backwerk)/i.test(
-        name
-      ) &&
-      numRank > 1
-    ) {
-      return false;
-    }
-    // Only allow rank 1 standout dining/cafe institutions from vector tiles
-    return numRank <= 1;
+    return false;
   }
 
   // Religious / Worship buildings: ONLY accept prominent historic cathedrals, churches, mosques, basilicas & synagogues

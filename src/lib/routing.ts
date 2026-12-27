@@ -660,13 +660,16 @@ async function queryBrouterProfile(
   const fetchOneAlt = async (altIdx: number): Promise<RawOsrmRoute | null> => {
     // BRouter expects raw unencoded commas & pipes in lonlats (strict numeric coordinates only!)
     const url = `https://brouter.de/brouter?lonlats=${lonlats}&profile=${brouterProfile}&alternativeidx=${altIdx}&format=geojson`;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const isLocalUrban = profile === "foot" || profile === "bike";
+    const maxAttempts = isLocalUrban ? 1 : 2;
+    const effectiveTimeout = isLocalUrban ? Math.min(timeoutMs, 4200) : Math.max(timeoutMs, 10000);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         const res = await withBrouterSlot(() =>
           fetchWithTimeout(
             url,
             { headers: { "User-Agent": "TrailsTravelGuide/1.0" } },
-            Math.max(timeoutMs, 14000)
+            effectiveTimeout
           )
         );
         if (!res.ok) {
@@ -926,7 +929,7 @@ export async function queryOsrmProfile(
       profile,
       alternatives,
       includeSteps,
-      Math.min(timeoutMs, 5500)
+      isDeHost ? Math.min(timeoutMs, 3200) : Math.min(timeoutMs, 5500)
     );
     if (vRes.length === 0) {
       valhallaDownUntil = Date.now() + 45_000;
@@ -1132,7 +1135,9 @@ export function extractRealMultimodalSegments(
   routePrefix: string
 ): RouteSegment[] {
   const totalDistKm = route.distance / 1000;
-  const tol = totalDistKm > 2200 ? 0.0014 : totalDistKm > 800 ? 0.0007 : 0.0003;
+  // Preserve highway interchanges, ferry ramps & coastal bends cleanly (previous 0.0007 ~80m crushed
+  // Villa San Giovanni's A2 roundabout ramps into spiky X-knots!).
+  const tol = totalDistKm > 2200 ? 0.00055 : totalDistKm > 800 ? 0.00022 : 0.00014;
 
   const rawSteps: RawOsrmStep[] = [];
   for (const leg of route.legs ?? []) {
@@ -1209,8 +1214,8 @@ export function extractRealMultimodalSegments(
 
     const simplified = simplifyDouglasPeucker(
       g.coords,
-      g.mode === "ferry" ? 0.00025 : tol,
-      g.mode === "ferry" ? 260 : 1400
+      g.mode === "ferry" ? 0.00018 : tol,
+      g.mode === "ferry" ? 320 : 2400
     );
 
     let fromLabel: string;
@@ -1221,16 +1226,11 @@ export function extractRealMultimodalSegments(
     if (g.mode === "ferry") {
       const ferryTitle =
         g.ferryNames[0] || (locale === "tr" ? "Deniz Geçişi" : "Sea Crossing");
-      const parts = ferryTitle.split(/\s*[-–→]\s*/);
-      if (parts.length >= 2) {
-        fromLabel = parts[0].trim();
-        toLabel = parts[parts.length - 1].trim();
-        boardingStation = fromLabel;
-        alightingStation = toLabel;
-      } else {
-        fromLabel = ferryTitle;
-        toLabel = locale === "tr" ? "Feribot Hattı" : "Ferry Line";
-      }
+      // OSM ferry route names (e.g. "Messina - Villa San Giovanni") are bidirectional and NOT ordered
+      // by travel direction — display the route name honestly without flipping origin/destination!
+      fromLabel = ferryTitle;
+      toLabel = locale === "tr" ? "Feribot Hattı" : "Ferry Crossing";
+      boardingStation = ferryTitle;
     } else {
       const prevFerry = i > 0 && groups[i - 1].mode === "ferry" ? groups[i - 1] : null;
       const nextFerry =
@@ -1238,27 +1238,23 @@ export function extractRealMultimodalSegments(
           ? groups[i + 1]
           : null;
 
-      const portLabel = locale === "tr" ? "Limanı" : "Port";
-      const prevFerryEnd =
-        prevFerry?.ferryNames[0]?.split(/\s*[-–→]\s*/).pop()?.trim();
-      const nextFerryStart =
-        nextFerry?.ferryNames[0]?.split(/\s*[-–→]\s*/)[0]?.trim();
+      const portLabel = locale === "tr" ? "Feribot İskelesi" : "Ferry Terminal";
+      const prevFerryTitle = prevFerry?.ferryNames[0];
+      const nextFerryTitle = nextFerry?.ferryNames[0];
 
       fromLabel =
         i === 0
           ? originName
-          : prevFerryEnd || (locale === "tr" ? "Liman" : "Port");
+          : prevFerryTitle
+            ? `${prevFerryTitle} (${portLabel})`
+            : portLabel;
 
       toLabel =
         i === groups.length - 1
           ? destinationName
-          : nextFerryStart
-            ? nextFerryStart.toLowerCase() === fromLabel.toLowerCase()
-              ? `${nextFerryStart} ${portLabel}`
-              : nextFerryStart
-            : locale === "tr"
-              ? "Liman"
-              : "Port";
+          : nextFerryTitle
+            ? `${nextFerryTitle} (${portLabel})`
+            : portLabel;
     }
 
     segments.push({

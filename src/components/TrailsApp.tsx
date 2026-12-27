@@ -155,6 +155,7 @@ export function TrailsApp() {
   const [failedTrailGeoKeys, setFailedTrailGeoKeys] = useState<
     Record<string, true>
   >({});
+  const inflightStageHydrationsRef = useRef<Set<string>>(new Set());
 
   const [showLegs, setShowLegs] = useState<boolean>(false);
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
@@ -194,7 +195,7 @@ export function TrailsApp() {
     });
   }, [branchAnalysis, branchChoices, rawPlan?.route]);
 
-  const plan: TravelPlanResponse | null = useMemo(() => {
+  const composedPlan: TravelPlanResponse | null = useMemo(() => {
     if (!rawPlan) return null;
     if (!isCustomMixed || !branchAnalysis || !rawPlan.route) return rawPlan;
 
@@ -228,6 +229,88 @@ export function TrailsApp() {
       },
     };
   }, [rawPlan, isCustomMixed, branchAnalysis, branchChoices, locale]);
+
+  // 2A Silent Street Hydration: splice real pedestrian sidewalks into any intercity city-stage
+  // that was lazily hydrated when the user zoomed near or clicked that city (never touches intercity highways/ferries!)
+  const plan: TravelPlanResponse | null = useMemo(() => {
+    if (!composedPlan || composedPlan.mode !== "route" || !composedPlan.route) {
+      return composedPlan;
+    }
+    const stages = composedPlan.route.stages ?? [];
+    const baseSegments = composedPlan.route.segments ?? [];
+    if (stages.length === 0 || baseSegments.length === 0) return composedPlan;
+
+    const hydratedByStageId = new Map<string, StreetGeoResult>();
+    for (const st of stages) {
+      if (st.placeIds.length < 2) continue;
+      const key = `stage::${st.id}::${st.placeIds.join(",")}`;
+      const geo = trailGeoMap[key];
+      if (geo && geo.coordinates.length >= 2) {
+        hydratedByStageId.set(st.id, geo);
+      }
+    }
+    if (hydratedByStageId.size === 0) return composedPlan;
+
+    const nextSegments: RouteSegment[] = [];
+    const replacedStageIds = new Set<string>();
+    for (const seg of baseSegments) {
+      if (seg.context === "city" && seg.stageId && hydratedByStageId.has(seg.stageId)) {
+        if (replacedStageIds.has(seg.stageId)) continue;
+        replacedStageIds.add(seg.stageId);
+        const geo = hydratedByStageId.get(seg.stageId)!;
+        const st = stages.find((s) => s.id === seg.stageId);
+        nextSegments.push({
+          id: `${seg.stageId}-hydrated-walk`,
+          mode: "walk",
+          context: "city",
+          stageId: seg.stageId,
+          fromLabel: st ? st.name : seg.fromLabel,
+          toLabel: st ? `${st.placeIds.length} ${dict.stopsLabel.toLowerCase()}` : seg.toLabel,
+          distanceKm: geo.distanceKm,
+          durationMinutes: geo.durationMinutes,
+          speedKmh: 4.8,
+          geometry: { type: "LineString", coordinates: geo.coordinates },
+        });
+      } else {
+        nextSegments.push(seg);
+      }
+    }
+
+    const nextLoops: RouteCityLoop[] = (composedPlan.route.cityLoops ?? []).map((loop) => {
+      const st = stages.find((s) => s.name === loop.cityName);
+      const geo = st ? hydratedByStageId.get(st.id) : undefined;
+      if (!geo) return loop;
+      return {
+        ...loop,
+        distanceKm: geo.distanceKm,
+        durationMinutes: geo.durationMinutes,
+        geometry: { type: "LineString" as const, coordinates: geo.coordinates },
+        segments: [
+          {
+            id: `loop-hydrated-${loop.cityName}`,
+            mode: "walk" as const,
+            context: "city" as const,
+            stageId: st?.id,
+            fromLabel: loop.cityName,
+            toLabel: `${loop.placeIds.length} ${dict.stopsLabel.toLowerCase()}`,
+            distanceKm: geo.distanceKm,
+            durationMinutes: geo.durationMinutes,
+            speedKmh: 4.8,
+            geometry: { type: "LineString" as const, coordinates: geo.coordinates },
+          },
+        ],
+      };
+    });
+
+    return {
+      ...composedPlan,
+      route: {
+        ...composedPlan.route,
+        segments: nextSegments,
+        cityLoops: nextLoops,
+      },
+    };
+  }, [composedPlan, trailGeoMap, dict.stopsLabel]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -682,6 +765,104 @@ export function TrailsApp() {
       ],
     };
   }, [activeCityLoopBase, cityLoopGeoKey, trailGeoMap, dict.stopsLabel]);
+
+  const hydrateRouteStageStreets = useCallback(
+    (stageId: string) => {
+      if (!composedPlan || composedPlan.mode !== "route" || !composedPlan.route) {
+        return;
+      }
+      const st = (composedPlan.route.stages ?? []).find((s) => s.id === stageId);
+      if (!st || st.placeIds.length < 2) return;
+
+      // Skip if this stage already has real curved multi-vertex sidewalks from server
+      const existingCitySegs = (composedPlan.route.segments ?? []).filter(
+        (s) => s.context === "city" && s.stageId === stageId
+      );
+      const totalCityVerts = existingCitySegs.reduce(
+        (acc, s) => acc + s.geometry.coordinates.length,
+        0
+      );
+      if (totalCityVerts >= st.placeIds.length * 4) return;
+
+      const key = `stage::${st.id}::${st.placeIds.join(",")}`;
+      if (
+        trailGeoMap[key] ||
+        failedTrailGeoKeys[key] ||
+        inflightStageHydrationsRef.current.has(key)
+      ) {
+        return;
+      }
+
+      const byId = new Map(composedPlan.places.map((p) => [p.id, p]));
+      const stops = st.placeIds
+        .map((id) => byId.get(id))
+        .filter((p): p is VerifiedPlace => Boolean(p))
+        .map((p) => ({ latitude: p.latitude, longitude: p.longitude }));
+      if (stops.length < 2) return;
+
+      inflightStageHydrationsRef.current.add(key);
+      fetch("/api/trail-geometry", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stops, profile: "foot" }),
+      })
+        .then((r) => (r.ok ? (r.json() as Promise<StreetGeoResult>) : null))
+        .then((data) => {
+          if (data && data.coordinates.length >= 2) {
+            setTrailGeoMap((prev) => ({ ...prev, [key]: data }));
+          } else {
+            setFailedTrailGeoKeys((prev) => ({ ...prev, [key]: true }));
+          }
+        })
+        .catch(() => {
+          // ignore transient abort/network error
+        })
+        .finally(() => {
+          inflightStageHydrationsRef.current.delete(key);
+        });
+    },
+    [composedPlan, trailGeoMap, failedTrailGeoKeys]
+  );
+
+  // Silent hydration when user approaches any city stage on the map (zoom >= 10.2)
+  const handleViewportApproach = useCallback(
+    (vp: {
+      zoom: number;
+      minLng: number;
+      minLat: number;
+      maxLng: number;
+      maxLat: number;
+    }) => {
+      if (!composedPlan || composedPlan.mode !== "route" || !composedPlan.route) {
+        return;
+      }
+      const stages = composedPlan.route.stages ?? [];
+      let triggered = 0;
+      for (const st of stages) {
+        if (st.placeIds.length < 2) continue;
+        if (
+          st.longitude >= vp.minLng - 0.08 &&
+          st.longitude <= vp.maxLng + 0.08 &&
+          st.latitude >= vp.minLat - 0.06 &&
+          st.latitude <= vp.maxLat + 0.06
+        ) {
+          hydrateRouteStageStreets(st.id);
+          triggered += 1;
+          if (triggered >= 2) break;
+        }
+      }
+    },
+    [composedPlan, hydrateRouteStageStreets]
+  );
+
+  // Also hydrate silently when a place inside a route stage is selected
+  useEffect(() => {
+    if (!selectedPlaceId || !composedPlan || composedPlan.mode !== "route") return;
+    const place = composedPlan.places.find((p) => p.id === selectedPlaceId);
+    if (place?.stageId) {
+      hydrateRouteStageStreets(place.stageId);
+    }
+  }, [selectedPlaceId, composedPlan, hydrateRouteStageStreets]);
 
   const handleSelectRouteBranch = useCallback(
     (slotIndex: number, sourceAltIndex: number) => {
@@ -1826,6 +2007,7 @@ export function TrailsApp() {
           branchSlots={branchAnalysis?.slots}
           branchChoices={branchChoices}
           onSelectRouteBranch={handleSelectRouteBranch}
+          onViewportApproach={handleViewportApproach}
         />
       </section>
     </main>

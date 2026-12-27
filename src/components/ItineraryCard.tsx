@@ -22,16 +22,33 @@ interface ItineraryCardProps {
 }
 
 function buildGoogleMapsPlaceUrl(place: VerifiedPlace): string {
-  const locationHint =
-    place.address &&
-    place.city &&
-    place.address.toLowerCase() !== place.city.toLowerCase()
-      ? place.address
-      : [place.city, place.country].filter(Boolean).join(", ") || place.address;
-  const queryText = locationHint ? `${place.name}, ${locationHint}` : place.name;
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+  const parts: string[] = [place.name.trim()];
+  const addr = place.address?.trim();
+  const city = place.city?.trim();
+  const country = place.country?.trim();
+
+  if (addr && addr.toLowerCase() !== place.name.trim().toLowerCase()) {
+    parts.push(addr);
+  }
+  if (
+    city &&
+    !parts.some((p) => p.toLowerCase().includes(city.toLowerCase()))
+  ) {
+    parts.push(city);
+  }
+  if (
+    country &&
+    !parts.some((p) => p.toLowerCase().includes(country.toLowerCase()))
+  ) {
+    parts.push(country);
+  }
+
+  const queryText = parts.join(", ");
+  // Anchor viewport at exact verified coordinates (@lat,lng,17z) so Google Maps NEVER jumps
+  // 30 km away to a namesake venue or drops the city name!
+  return `https://www.google.com/maps/search/${encodeURIComponent(
     queryText
-  )}`;
+  )}/@${place.latitude.toFixed(6)},${place.longitude.toFixed(6)},17z`;
 }
 
 export function ItineraryCard({

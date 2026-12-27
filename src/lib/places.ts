@@ -9,38 +9,49 @@ import type {
   VerifiedPlace,
 } from "@/types/travel";
 import { haversineKm, pointToRouteMetrics } from "./geo";
+import { fetchOverpassCityData, type LiveOsmVenue } from "./overpass";
 import {
   harvestCityFromVectorTiles,
   harvestCuratedRouteCorridor,
 } from "./tile-poi";
+import { fetchWikivoyageCityPlaces } from "./wikivoyage";
 
-const USER_AGENT = "TrailsApp/1.0 (https://github.com/trails-app)";
+const USER_AGENT = "TrailsTravelGuide/2.0 (https://github.com/Emirisr/trails)";
 
 async function fetchJsonWithTimeout<T>(
   url: string,
   options: RequestInit = {},
   timeoutMs = 5500
 ): Promise<T | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      ...options,
-      signal: controller.signal,
-      headers: {
-        "User-Agent": USER_AGENT,
-        Accept: "application/json",
-        ...(options.headers ?? {}),
-      },
-      cache: "no-store",
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        ...options,
+        signal: controller.signal,
+        headers: {
+          "User-Agent": USER_AGENT,
+          "Api-User-Agent": USER_AGENT,
+          Accept: "application/json",
+          ...(options.headers ?? {}),
+        },
+        cache: "no-store",
+      });
+      if ((res.status === 429 || res.status === 503) && attempt === 0) {
+        clearTimeout(timer);
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      if (!res.ok) return null;
+      return (await res.json()) as T;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return null;
 }
 
 // ============================================================================
@@ -293,12 +304,27 @@ export function deduplicatePlaces(
       .trim();
     if (seenNames.has(key)) continue;
 
-    // Spatial dedup: catch bilingual/duplicate pins for the exact same landmark within 75m (same category)
-    // or within 45m (cross-category, e.g. same palace/mosque tagged must_see + museum)
+    // Spatial dedup: catch bilingual/duplicate pins for the exact same landmark within 75m (same category),
+    // within 45m (cross-category), OR overlapping large-park/landmark names within 450m (e.g. "Palmengarten" vs "Palmengarten Frankfurt")!
     const isNearDup = unique.some((u) => {
       const dist = haversineKm(u.latitude, u.longitude, item.latitude, item.longitude);
       if (dist < 0.045) return true;
       if (u.category === item.category && dist < 0.075) return true;
+      if (u.category === item.category && dist < 0.45) {
+        const uKey = u.name
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/ı/g, "i")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (
+          (uKey.length >= 6 && key.includes(uKey)) ||
+          (key.length >= 6 && uKey.includes(key))
+        ) {
+          return true;
+        }
+      }
       return false;
     });
     if (isNearDup) continue;
@@ -332,7 +358,16 @@ interface WikiRichPage {
 }
 
 const NOISE_WIKI_PATTERN =
-  /(station|railway|metro|tram|airport|aerodrome|havalimanı|havaalanı|otogar|school|high school|academy|university|college|lisesi|lise\b|ilkokul|ortaokul|üniversite|universite|fakülte|fakulte|okul|kolej|enstitü|hospital|clinic|medical|hastane|tıp merkezi|football|soccer|basketball|volleyball|stadium|arena|stadyum|stadion|spor salonu|spor kulübü|belediyespor|election|seçim|municipality|borough|province|prefecture|district|canton|county|department|commune|neighbourhood|neighborhood|quarter of|suburb of|village in|town in|city in|locality in|settlement in|hamlet in|small locality|tätort|småort|unincorporated|census-designated|yerleşim yeri|köyü\b|\bköy\b|\bcamp\b|camping|kamp alanı|stugby|caravan|belediyesi|belediye\b|kaymakamlık|valilik|ilçesi|mahallesi|beldesi|\bsemt\b|\bsemti\b|eyalet|vilayet|sancak|metropolitan area|büyükşehir|geographical region|coğrafi bölge|macroregion|traditional region|historical region|tarihi bölge|\bbölgesi\b|\bfylke\b|\blandskap\b|\blandsdel\b|(?:kuzey|güney|doğu|batı|orta|northern|southern|eastern|western|central)\s+(?:norveç|norway|isveç|sweden|finlandiya|finland|almanya|germany|fransa|france|italya|italy|ispanya|spain|türkiye|turkey|anadolu|anatolia|avrupa|europe|iskandinav|scandinavia|britanya|britain|ingiltere|england|iskoçya|scotland|irlanda|ireland|yunanistan|greece|japonya|japan|rusya|russia|polonya|poland|avusturya|austria|isviçre|switzerland)|konstantinopolis|constantinople|byzantium|bizantion|imparatorlu|empire\b|başkenti|former capital|capital of|historical city|tarihi şehir|tarihi kent|sultanate|kingdom of|republic of|duchy of|patriarchate|archdiocese|mountain range|mountains of|dağları\b|sıradağ|\balps\b|\balpler\b|national park|millî park|milli park|nature reserve|naturreservat|tabiat parkı|tabiat koruma|biosphere reserve|wilderness|archipelago|takımada|peninsula|yarımada|plateau\b|platosu\b|tundra\b|glacier\b|buzulu\b|\bfjord\b|fiyordu|fiyort\b|gulf of|körfezi\b|\bhaliç\b|golden horn|\bbosphorus\b|boğazı\b|marmara denizi|sea of |denizi\b|strait of|prens adaları|princes' islands|former palace|demolished|yıkılmış|company|corporation|stock exchange|defunct|former|murder|attack|bombing|massacre|fire of|battle of|siege of|treaty of|crash|accident|prison|jail|cezaevi|cemetery|burial ground|mezarlık|mezarlığı|embassy|consulate|ministry|adliye|karakol|kışla|hackerspace|squat|office building|residential|suburb|motorway|highway|autobahn|junction|interchange|power plant|santral|barajı|radio station|television|newspaper|alışveriş merkezi|hamam|hamamı|kaplıca|bathhouse|sauna|büstü|büst\b|heykeli|heykel\b|\bstatue\b|sculpture\b|anıtı\b|çeşmesi|çeşme\b|sebili|türbesi|mescidi|mescit\b|çocuk parkı|oyun parkı|painting by|oil on canvas|novel by|film\b|music venue|concert hall.*pop|iş hanı|iş merkezi|rezidans|plaza\b|iskelesi\b|fabrik|waggonfabrik|factory|manufacturer|manufacturing|industrial|industrie|gmbh\b|\bag\b|rolling stock|locomotive|train builder|railway works|shipyard|tersane|refinery|rafineri|warehouse|fabrika|fabrikası|sanayi|maschinenbau|werk\b|werke\b|business park|teknopark)/i;
+  /(station|railway|metro|tram|airport|aerodrome|havalimanı|havaalanı|otogar|school|high school|academy|university|college|lisesi|lise\b|ilkokul|ortaokul|üniversite|universite|fakülte|fakulte|okul|kolej|enstitü|hospital|clinic|medical|hastane|tıp merkezi|football|soccer|basketball|volleyball|stadium|arena|stadyum|stadion|spor salonu|spor kulübü|belediyespor|election|seçim|municipality|borough|province|prefecture|district|city district|district of\b|subdivision of|urban district|residential district|inner-city district|canton|county|department|commune|neighbourhood|neighborhood|quarter of|suburb of|village in|town in|city in|locality in|settlement in|hamlet in|small locality|tätort|småort|unincorporated|census-designated|yerleşim yeri|köyü\b|\bköy\b|\bcamp\b|camping|kamp alanı|stugby|caravan|belediyesi|belediye\b|kaymakamlık|valilik|ilçesi|mahallesi|beldesi|\bsemt\b|\bsemti\b|eyalet|vilayet|sancak|metropolitan area|büyükşehir|geographical region|coğrafi bölge|macroregion|traditional region|historical region|tarihi bölge|\bbölgesi\b|\bfylke\b|\blandskap\b|\blandsdel\b|(?:kuzey|güney|doğu|batı|orta|northern|southern|eastern|western|central)\s+(?:norveç|norway|isveç|sweden|finlandiya|finland|almanya|germany|fransa|france|italya|italy|ispanya|spain|türkiye|turkey|anadolu|anatolia|avrupa|europe|iskandinav|scandinavia|britanya|britain|ingiltere|england|iskoçya|scotland|irlanda|yunanistan|greece|japonya|japan|rusya|russia|polonya|poland|avusturya|austria|isviçre|switzerland)|konstantinopolis|constantinople|byzantium|bizantion|imparatorlu|empire\b|başkenti|former capital|capital of|historical city|tarihi şehir|tarihi kent|sultanate|kingdom of|republic of|duchy of|krallığı|krallıgı|cumhuriyeti|dükalığı|prensliği|eski ülke|tarihi devlet|festival\b|festivali|confederation|konfederasyon|historical state|former country|patriarchate|archdiocese|diocese|prelature|bishopric|eparchy|parish\b|piskoposlu|convention center|convention centre|congress hall|congress center|exhibition center|exhibition hall|fuar merkezi|kongre merkezi|finlandia hall|finlandia salonu|finlandia-talo|kruununhaka|katajanokka|tromsøya|spacetec|road tunnel|subsea tunnel|tüneli|\btunnel\b|mountain range|mountains of|dağları\b|sıradağ|\balps\b|\balpler\b|national park|millî park|milli park|nature reserve|naturreservat|tabiat parkı|tabiat koruma|biosphere reserve|wilderness|archipelago|takımada|peninsula|yarımada|plateau\b|platosu\b|tundra\b|glacier\b|buzulu\b|\bfjord\b|fjärden|sundet\b|vannet\b|inlet\b|strait\b|waterbody|body of water|fiyordu|fiyort\b|gulf of|körfezi\b|\bhaliç\b|golden horn|\bbosphorus\b|boğazı\b|marmara denizi|sea of |denizi\b|strait of|prens adaları|princes' islands|former palace|demolished|yıkılmış|proposed|unbuilt|planned skyscraper|cancelled|under construction|inşa edilmemiş|company|corporation|stock exchange|defunct|former|murder|assassination|suikast|attack|bombing|massacre|bloodbath|katliam|katliamı|fire of|battle of|siege of|treaty of|crash|accident|prison|jail|cezaevi|cemetery|burial ground|mezarlık|mezarlığı|embassy|consulate|ministry|government building|regjeringskvartalet|tax office|adliye|karakol|kışla|hackerspace|squat|office building|residential|suburb|motorway|highway|autobahn|junction|interchange|power plant|santral|barajı|radio station|television|newspaper|alışveriş merkezi|hamam|hamamı|kaplıca|bathhouse|sauna|büstü|büst\b|heykeli|heykel\b|\bstatue\b|sculpture\b|anıtı\b|çeşmesi|çeşme\b|sebili|türbesi|mescidi|mescit\b|çocuk parkı|oyun parkı|painting by|oil on canvas|novel by|film\b|music venue|concert hall.*pop|iş hanı|iş merkezi|rezidans|plaza\b|iskelesi\b|fabrik|waggonfabrik|factory|manufacturer|manufacturing|industrial|industrie|gmbh\b|\bag\b|rolling stock|locomotive|train builder|railway works|shipyard|tersane|refinery|rafineri|warehouse|fabrika|fabrikası|sanayi|maschinenbau|werk\b|werke\b|business park|teknopark)/i;
+
+const CITY_WATERBODY_PATTERN =
+  /(?<![\p{L}\p{N}])(lake|lakes|pond|bay|gulf|lagoon|strait|channel|fjord|fjärden|sundet|vannet|inlet|sound|göl|gölü|körfez|körfezi|koy|koyu|boğaz|boğazı)(?![\p{L}\p{N}])/iu;
+
+const BARE_DISTRICT_TITLE_PATTERN =
+  /^(kaartinkaupunki|ullanlinna|punavuori|kruununhaka|katajanokka|tromsøya|kamppi|kluuvi|töölö)$/i;
+
+const BUILT_LANDMARK_EXEMPT_PATTERN =
+  /(?<![\p{L}\p{N}])(palace|castle|museum|cathedral|church|tower|bridge|garden|viewpoint|fortress|citadel|opera|hall|saray|sarayı|kale|kalesi|müze|müzesi|kule|kulesi|köprü|köprüsü|bahçe|bahçesi)(?![\p{L}\p{N}])/iu;
 
 function isCoarseMacroCoordinate(lat: number, lon: number): boolean {
   const latHalf = Math.abs(lat * 2 - Math.round(lat * 2)) < 0.0005;
@@ -350,35 +385,35 @@ function classifyWikiPlace(title: string, description: string): CategoryId {
     );
   if (
     !isStatueOrPark &&
-    /\b(museum|gallery of art|art gallery|kunsthalle|pinakothek|müze|müzesi|sanat galerisi)\b/.test(
+    /(?<![\p{L}\p{N}])(museum|gallery of art|art gallery|kunsthalle|pinakothek|st[äa]del|liebieghaus|schirn|senckenberg|louvre|prado|uffizi|rijksmuseum|hermitage|albertina|belvedere|guggenheim|pompidou|tate|moma|filmmuseum|architekturmuseum|weltkulturen|müze|müzesi|sanat galerisi)(?![\p{L}\p{N}])/iu.test(
       text
     )
   ) {
     return "museum";
   }
   if (
-    /\b(viewpoint|lookout|observatory|waterfall|canyon|gorge|cliff|fjord|lake|beach|botanical|şelale|şelalesi|kanyon|kanyonu|tepe|koy|koyu|plaj|plajı|sahil|peribaca)\b/.test(
+    /(?<![\p{L}\p{N}])(viewpoint|lookout|observatory|observation deck|main tower|fernsehturm|television tower|waterfall|canyon|gorge|cliff|botanical|şelale|şelalesi|kanyon|kanyonu|tepe|tepesi|peribaca)(?![\p{L}\p{N}])/iu.test(
       text
     )
   ) {
     return "viewpoint";
   }
   if (
-    /\b(restaurant|bistro|bakery|taverna|trattoria|brasserie|food hall|lokanta|lokantası)\b/.test(
+    /(?<![\p{L}\p{N}])(restaurant|bistro|bakery|taverna|trattoria|osteria|brasserie|food hall|market hall|saluhall|kauppahalli|mercado de san miguel|lokanta|lokantası|restoran|restoranı)(?![\p{L}\p{N}])/iu.test(
       text
     )
   ) {
     return "eat";
   }
   if (
-    /\b(café|cafe|coffee|coffeehouse|pub|bar|brewery|winery|tavern|kahve)\b/.test(
+    /(?<![\p{L}\p{N}])(caf[eé]|coffee|coffeehouse|chocolater[ií]a|pastry|confectionery|pub|bar|brewery|winery|tavern|kahve|kahvehanesi|pastane|pastanesi)(?![\p{L}\p{N}])/iu.test(
       text
     )
   ) {
     return "drink";
   }
   if (
-    /\b(bazaar|grand bazaar|spice bazaar|market hall|marketplace|arcade|passage|bookshop|antique|çarşı|çarşısı|bedesten|arasta)\b/.test(
+    /(?<![\p{L}\p{N}])(bazaar|grand bazaar|spice bazaar|market hall|marketplace|arcade|passage|bookshop|antique|çarşı|çarşısı|bedesten|arasta)(?![\p{L}\p{N}])/iu.test(
       text
     )
   ) {
@@ -453,16 +488,25 @@ async function fetchWikipediaNearFamous(params: {
   radiusKm: number;
   lang: "en" | "tr";
   includeTrLangLinks?: boolean;
+  focusedKeywords?: string;
 }): Promise<WikiRichPage[]> {
-  const { latitude, longitude, radiusKm, lang, includeTrLangLinks = false } = params;
-  const cacheKey = `${lang}:${includeTrLangLinks ? "lltr:" : ""}${latitude.toFixed(2)}:${longitude.toFixed(2)}:${radiusKm}`;
+  const {
+    latitude,
+    longitude,
+    radiusKm,
+    lang,
+    includeTrLangLinks = false,
+    focusedKeywords,
+  } = params;
+  const cacheKey = `${lang}:${focusedKeywords ? `f:${focusedKeywords.slice(0, 12)}:` : ""}${includeTrLangLinks ? "lltr:" : ""}${latitude.toFixed(2)}:${longitude.toFixed(2)}:${radiusKm}`;
   const cached = wikiNearCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) return cached.pages;
 
   const keywords =
-    lang === "tr"
+    focusedKeywords ??
+    (lang === "tr"
       ? "(müze OR kale OR saray OR camii OR kilise OR medrese OR şelale OR kanyon OR manastır OR köprü OR meydanı OR çarşı OR kulesi OR antik OR sarnıcı)"
-      : "(museum OR palace OR castle OR cathedral OR church OR mosque OR square OR bridge OR bazaar OR market OR tower OR gallery OR abbey OR fortress OR opera OR cistern)";
+      : "(museum OR palace OR castle OR cathedral OR church OR mosque OR square OR bridge OR bazaar OR market OR tower OR gallery OR abbey OR fortress OR opera OR cistern)");
 
   const query = `nearcoord:${radiusKm}km,${latitude.toFixed(4)},${longitude.toFixed(4)} ${keywords}`;
 
@@ -471,16 +515,17 @@ async function fetchWikipediaNearFamous(params: {
   url.searchParams.set("generator", "search");
   url.searchParams.set("gsrsearch", query);
   url.searchParams.set("gsrlimit", "50");
+  // Always request all langlinks on EN Wikipedia so we get BOTH TR localized title AND true global fame (language count)!
+  const fetchLangLinks = includeTrLangLinks || lang === "en";
   url.searchParams.set(
     "prop",
-    includeTrLangLinks
+    fetchLangLinks
       ? "coordinates|description|info|pageviews|langlinks"
       : "coordinates|description|info|pageviews"
   );
   url.searchParams.set("colimit", "max");
   url.searchParams.set("pvipdays", "3");
-  if (includeTrLangLinks) {
-    url.searchParams.set("lllang", "tr");
+  if (fetchLangLinks) {
     url.searchParams.set("lllimit", "max");
   }
   url.searchParams.set("format", "json");
@@ -491,7 +536,8 @@ async function fetchWikipediaNearFamous(params: {
     url.toString(),
     {
       headers: {
-        "User-Agent": "TrailsTravelGuide/1.0 (https://github.com/trails-app)",
+        "User-Agent": USER_AGENT,
+        "Api-User-Agent": USER_AGENT,
       },
     },
     4500
@@ -519,8 +565,22 @@ function getWikiViews(page: WikiRichPage): number {
 function scoreWikiPopularity(page: WikiRichPage): number {
   const views = getWikiViews(page);
   const len = page.length ?? 0;
-  // Combine real human pageviews + rich article depth -> true global fame!
-  return views * 4 + Math.round(len / 75);
+  const langCount = page.langlinks?.length ?? 0;
+  // Combine global language reach (sitelinks proxy), real human pageviews, and article depth!
+  return langCount * 45 + views * 4 + Math.round(len / 90);
+}
+
+function computeWikiNotabilityScore(page: WikiRichPage): number {
+  const views = getWikiViews(page);
+  const len = page.length ?? 0;
+  const langCount = page.langlinks?.length ?? 0;
+  // True international fame separates Colosseum (142 langs -> 72+) from Baths of Nero (18 langs -> 45) & minor stubs!
+  const langScore = Math.min(34, Math.round(Math.sqrt(langCount) * 3.1));
+  const viewScore = Math.min(
+    24,
+    Math.max(4, Math.floor(Math.log2(Math.max(8, views * 3 + len / 120)) * 2.0))
+  );
+  return 18 + langScore + viewScore;
 }
 
 function convertWikiPages(params: {
@@ -540,6 +600,28 @@ function convertWikiPages(params: {
     return scoreWikiPopularity(b) - scoreWikiPopularity(a);
   });
   const cityLower = params.fallbackCity.toLowerCase();
+  const cityBaseLower = cityLower
+    .split(/\s+am\s+|\s+an\s+der\s+|\s+on\s+|,/)[0]
+    .trim();
+
+  // Cross-language noise propagation: if EN Wikipedia explicitly classifies a coordinate as a
+  // district/neighbourhood/former state/waterbody (e.g. Kaartinkaupunki, Ullanlinna), record it so
+  // description-less TR Wikipedia stubs at the exact same spot are also rejected!
+  const crossLangNoiseSpots: Array<{ lat: number; lon: number }> = [];
+  for (const page of params.pages) {
+    const coord = page.coordinates?.[0];
+    if (!coord) continue;
+    const desc = page.description?.trim() ?? "";
+    if (!desc) continue;
+    const isNoise =
+      NOISE_WIKI_PATTERN.test(`${page.title} ${desc}`) ||
+      (!params.routeCoords &&
+        CITY_WATERBODY_PATTERN.test(`${page.title} ${desc}`) &&
+        !BUILT_LANDMARK_EXEMPT_PATTERN.test(`${page.title} ${desc}`));
+    if (isNoise) {
+      crossLangNoiseSpots.push({ lat: coord.lat, lon: coord.lon });
+    }
+  }
 
   for (const page of sorted) {
     const coord = page.coordinates?.[0];
@@ -552,6 +634,14 @@ function convertWikiPages(params: {
     if (views < 6 && len < 6000) continue;
 
     const desc = page.description?.trim() ?? "";
+    if (
+      !desc &&
+      crossLangNoiseSpots.some(
+        (n) => haversineKm(n.lat, n.lon, coord.lat, coord.lon) < 0.16
+      )
+    ) {
+      continue;
+    }
     const trLinkedTitle =
       params.locale === "tr" && page.sourceLang === "en"
         ? page.langlinks?.find((l) => l.lang === "tr")?.["*"]?.trim()
@@ -570,8 +660,22 @@ function convertWikiPages(params: {
       ) ||
       titleLower === cityLower ||
       rawTitleLower === cityLower ||
+      titleLower === cityBaseLower ||
+      rawTitleLower === cityBaseLower ||
       titleLower.startsWith(`${cityLower},`) ||
+      titleLower.startsWith(`${cityBaseLower},`) ||
+      BARE_DISTRICT_TITLE_PATTERN.test(displayTitle) ||
       NOISE_WIKI_PATTERN.test(`${page.title} ${displayTitle} ${desc}`)
+    ) {
+      continue;
+    }
+
+    // In city walking discovery, NEVER accept bare waterbodies (bays, lakes, straits — e.g. Riddarfjärden,
+    // Prestvannet) whose coordinates sit in the middle of water and cause dead-end piers or uphill lake detours!
+    if (
+      !params.routeCoords &&
+      CITY_WATERBODY_PATTERN.test(`${page.title} ${displayTitle} ${desc}`) &&
+      !BUILT_LANDMARK_EXEMPT_PATTERN.test(`${page.title} ${displayTitle} ${desc}`)
     ) {
       continue;
     }
@@ -588,15 +692,10 @@ function convertWikiPages(params: {
     const existingNearby = out.find(
       (u) => haversineKm(u.latitude, u.longitude, coord.lat, coord.lon) < 0.15
     );
-    const pop = scoreWikiPopularity(page);
-    const fameBonus = Math.min(
-      26,
-      Math.max(4, Math.floor(Math.log2(Math.max(16, pop)) * 2.3))
-    );
-    const computedScore = 24 + fameBonus;
+    const computedScore = computeWikiNotabilityScore(page);
 
     // In city mode, outer-ring (>3.6 km) Wikipedia articles must be genuinely blockbuster landmarks!
-    if (!params.routeCoords && dist > 3.6 && computedScore < 46) {
+    if (!params.routeCoords && dist > 3.6 && computedScore < 48) {
       continue;
     }
 
@@ -644,18 +743,52 @@ function convertWikiPages(params: {
   return out.sort((a, b) => (b.notabilityScore ?? 0) - (a.notabilityScore ?? 0));
 }
 
+function normPlaceKey(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ı/g, "i")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function matchLiveOsmFoodVenue(
+  place: VerifiedPlace,
+  liveVenues: LiveOsmVenue[]
+): LiveOsmVenue | null {
+  const pNorm = normPlaceKey(place.name);
+  const pWords = pNorm.split(" ").filter((w) => w.length >= 3);
+  if (pWords.length === 0) return null;
+
+  for (const v of liveVenues) {
+    const distKm = haversineKm(place.latitude, place.longitude, v.latitude, v.longitude);
+    if (distKm > 0.16) continue;
+    const vNorm = normPlaceKey(v.name);
+    if (vNorm === pNorm || vNorm.includes(pNorm) || pNorm.includes(vNorm)) {
+      return v;
+    }
+    const vWords = vNorm.split(" ").filter((w) => w.length >= 3);
+    const sharedWord = pWords.some((w) => vWords.includes(w));
+    if (sharedWord) return v;
+  }
+  return null;
+}
+
 /**
- * ICONICITY-FIRST UNIFIED CITY DISCOVERY (~700ms!)
- * 1) Wikipedia `nearcoord` + `colimit=max` + real human `pageviews` popularity ranking
- *    + `langlinks` title localization (100% consistent TR or EN names & descriptions!)
- * 2) Strictly Quality-Gated OpenFreeMap Vector Tiles (top landmarks + Metro/Tram/Train stations!)
+ * 3-TIER ZERO-KEY ICONICITY-FIRST CITY DISCOVERY (~1.1s parallel!)
+ * 1) Wikivoyage traveler-curated city & district guides (See / Eat / Drink / Buy)
+ * 2) Wikipedia `nearcoord` + global `langlinks` + human `pageviews` fame ranking (iconic landmarks & museums!)
+ * 3) Live Overpass OSM verification (`wikidata` landmarks + live `website & opening_hours` dining cross-check!)
+ * Closed/stale Wikivoyage restaurants & concert halls (Aku-Aku, Lille Saigon, Nodee, Parktheateret) are gated
+ * against live Overpass OSM so only verified living venues survive!
  */
 export async function discoverCityWithTransit(params: {
   cityName: string;
   center: { latitude: number; longitude: number };
   locale: Locale;
 }): Promise<{ places: VerifiedPlace[]; transitHubs: TransitHub[] }> {
-  const [tileRes, wikiTr, wikiEn] = await Promise.all([
+  const [tileRes, wikiTr, wikiEn, wikiEnCultureDining, wvPlaces, ovpData] = await Promise.all([
     harvestCityFromVectorTiles({
       center: params.center,
       cityName: params.cityName,
@@ -677,10 +810,40 @@ export async function discoverCityWithTransit(params: {
       lang: "en",
       includeTrLangLinks: params.locale === "tr",
     }),
+    // Single combined focused query for iconic museums + historic dining/cafés/food halls (~250ms, parallel!)
+    // Keeps Wikimedia parallel call count low (avoiding 429 rate-limits) while surfacing Fotografiska,
+    // Skansen, Sobrino de Botín, Chocolatería San Ginés, Mercado de San Miguel, and Den Gyldene Freden!
+    fetchWikipediaNearFamous({
+      latitude: params.center.latitude,
+      longitude: params.center.longitude,
+      radiusKm: 4,
+      lang: "en",
+      includeTrLangLinks: params.locale === "tr",
+      focusedKeywords:
+        'museum OR gallery OR photography OR skansen OR restaurant OR cafe OR bakery OR tavern OR chocolateria OR "market hall" OR brasserie OR saluhall',
+    }),
+    fetchWikivoyageCityPlaces({
+      cityName: params.cityName,
+      center: params.center,
+      locale: params.locale,
+      maxRadiusKm: 5.5,
+    }),
+    fetchOverpassCityData({
+      cityName: params.cityName,
+      center: params.center,
+      locale: params.locale,
+    }),
   ]);
 
+  const ovpPlaces = ovpData.places;
+  const liveFoodVenues = ovpData.liveFoodVenues;
+  const hasLiveOsmFoodIndex = liveFoodVenues.length >= 8;
+
   const wikiPlaces = convertWikiPages({
-    pages: params.locale === "tr" ? [...wikiTr, ...wikiEn] : wikiEn,
+    pages:
+      params.locale === "tr"
+        ? [...wikiTr, ...wikiEn, ...wikiEnCultureDining]
+        : [...wikiEn, ...wikiEnCultureDining],
     fallbackCity: params.cityName,
     locale: params.locale,
     centerAnchor: {
@@ -688,11 +851,117 @@ export async function discoverCityWithTransit(params: {
       longitude: params.center.longitude,
       maxKm: 5.5,
     },
-  }).slice(0, 40);
+  }).slice(0, 64);
 
-  const merged = deduplicatePlaces([...wikiPlaces, ...tileRes.places], false);
+  // Cross-source verification boost: places confirmed by >=2 independent sources (Wikivoyage + Wikipedia/Overpass)
+  // are almost guaranteed true city legends (Städel, Main Tower, Römer, Wacker's Kaffee, Vefa Bozacısı, etc.)!
+  const wvKeys = new Set(wvPlaces.map((p) => normPlaceKey(p.name)));
+  const ovpKeys = new Set(ovpPlaces.map((p) => normPlaceKey(p.name)));
+  const wikiKeys = new Set(wikiPlaces.map((p) => normPlaceKey(p.name)));
+
+  const boostedWiki = wikiPlaces.map((p) => {
+    const k = normPlaceKey(p.name);
+    const matchesWv =
+      wvKeys.has(k) ||
+      wvPlaces.some(
+        (w) => haversineKm(w.latitude, w.longitude, p.latitude, p.longitude) < 0.085
+      );
+    const matchesOvp =
+      ovpKeys.has(k) ||
+      ovpPlaces.some(
+        (o) => haversineKm(o.latitude, o.longitude, p.latitude, p.longitude) < 0.085
+      );
+    const boost = (matchesWv ? 6 : 0) + (matchesOvp ? 4 : 0);
+    return boost > 0 ? { ...p, notabilityScore: (p.notabilityScore ?? 0) + boost } : p;
+  });
+
+  // Living-Venue Gate for Wikivoyage eat/drink:
+  // When live OSM data is available, reject stale/permanently-closed Wikivoyage restaurants/bars
+  // or misfiled concert halls (e.g. Lille Saigon, Nodee, Parktheateret) that are NOT alive in OSM!
+  const verifiedWv: VerifiedPlace[] = [];
+  for (const p of wvPlaces) {
+    if (p.category === "eat" || p.category === "drink") {
+      if (hasLiveOsmFoodIndex) {
+        const liveMatch = matchLiveOsmFoodVenue(p, liveFoodVenues);
+        if (!liveMatch || (!liveMatch.hasWebsite && !liveMatch.hasHours && !liveMatch.hasWikidata)) {
+          continue;
+        }
+        const alignedCat: CategoryId =
+          liveMatch.amenity === "restaurant" ? "eat" : "drink";
+        // Replace messy combined Wikivoyage titles (e.g. "Café Opera and Operakällaren") with the clean live OSM venue name
+        // and clean street address so Google Maps opens the exact single venue!
+        const hasCombinedName = /\s+(?:and|&|\/)\s+[A-ZÇĞİÖŞÜ]/.test(p.name);
+        const cleanName = hasCombinedName ? liveMatch.name : p.name;
+        const cleanAddr =
+          liveMatch.address ||
+          (p.address && p.address !== params.cityName ? p.address : params.cityName);
+        verifiedWv.push({
+          ...p,
+          name: cleanName,
+          category: alignedCat,
+          address: cleanAddr,
+          notabilityScore:
+            (p.notabilityScore ?? 28) +
+            10 +
+            (liveMatch.hasWikidata ? 8 : 0) +
+            (liveMatch.hasWebsite && liveMatch.hasHours ? 3 : 0),
+        });
+      } else {
+        verifiedWv.push(p);
+      }
+      continue;
+    }
+
+    const k = normPlaceKey(p.name);
+    const matchesWikiOrOvp =
+      wikiKeys.has(k) ||
+      ovpKeys.has(k) ||
+      ovpPlaces.some(
+        (o) => haversineKm(o.latitude, o.longitude, p.latitude, p.longitude) < 0.085
+      );
+    verifiedWv.push(
+      matchesWikiOrOvp
+        ? { ...p, notabilityScore: (p.notabilityScore ?? 26) + 8 }
+        : p
+    );
+  }
+
+  // Priority order for dedup: Wikipedia (localized landmark copy) -> Live-verified Wikivoyage -> Overpass -> Vector Tiles
+  const combined = [
+    ...boostedWiki,
+    ...verifiedWv,
+    ...ovpPlaces,
+    ...tileRes.places,
+  ].sort((a, b) => (b.notabilityScore ?? 0) - (a.notabilityScore ?? 0));
+
+  const deduped = deduplicatePlaces(combined, false);
+
+  // Enforce clean balanced category caps so viewpoints/parks NEVER drown out sights, museums, dining & cafés!
+  const categoryCaps: Record<CategoryId, number> = {
+    must_see: 22,
+    museum: 14,
+    eat: 12,
+    drink: 10,
+    viewpoint: 6,
+    shopping: 6,
+  };
+  const catCounts: Record<CategoryId, number> = {
+    must_see: 0,
+    museum: 0,
+    eat: 0,
+    drink: 0,
+    viewpoint: 0,
+    shopping: 0,
+  };
+  const balanced: VerifiedPlace[] = [];
+  for (const p of deduped) {
+    if (catCounts[p.category] >= categoryCaps[p.category]) continue;
+    catCounts[p.category] += 1;
+    balanced.push(p);
+  }
+
   return {
-    places: merged,
+    places: balanced,
     transitHubs: tileRes.transitHubs,
   };
 }

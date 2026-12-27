@@ -897,35 +897,61 @@ export function buildDynamicCityTrail(params: {
     ? 5.5
     : 6.5;
 
+  const isMajorIcon = (p: VerifiedPlace) => {
+    const score = p.notabilityScore ?? 0;
+    if (p.category === "must_see" || p.category === "museum") {
+      return score >= 52;
+    }
+    if (p.category === "viewpoint") {
+      return score >= 56 && !/(park|parkı|garten|garden)/i.test(p.name);
+    }
+    return false;
+  };
+
   const rankPlace = (p: VerifiedPlace) => {
     const distKm = fastDistKm(anchor.latitude, anchor.longitude, p.latitude, p.longitude);
     const score =
       (p.notabilityScore ?? 0) +
       (p.verifiedBy === "curated" ? 16 : 0) +
-      (p.verifiedBy === "wikipedia" ? 6 : 0);
-    const distPenalty = isWalk ? (pace === "low" ? 4.5 : 2.8) : 1.3;
-    return { place: p, distKm, rank: score - distKm * distPenalty };
+      (p.verifiedBy === "wikipedia" ? 6 : 0) +
+      (p.verifiedBy === "wikivoyage" ? 5 : 0);
+    // Keep regular venues tightly centered, while true blockbuster icons (Arctic Cathedral, Fotografiska, Vasa Museum)
+    // get a gentler distance penalty so a 1.3–2.2 km bridge walk NEVER drops a city's #1 must-see landmark!
+    const distPenalty = isMajorIcon(p)
+      ? isWalk
+        ? 1.25
+        : 0.7
+      : isWalk
+      ? pace === "low"
+        ? 4.5
+        : 2.8
+      : 1.3;
+    return { place: p, distKm, icon: isMajorIcon(p), rank: score - distKm * distPenalty };
   };
+
+  // Strict compact radius for regular places, with +1.1 km icon-only allowance so signature
+  // must-sees across bridges/islands (e.g. Arctic Cathedral 1.24km, Fotografiska 1.6km, Vasa Museum 1.4km) stay included!
+  const iconMaxRadiusKm = maxRadiusKm + 1.1;
 
   let ranked = filteredPool
     .map(rankPlace)
-    .filter((item) => item.distKm <= maxRadiusKm)
+    .filter((item) => item.distKm <= (item.icon ? iconMaxRadiusKm : maxRadiusKm))
     .sort((a, b) => b.rank - a.rank);
 
   // Broaden slightly within urban limits only if genuinely sparse
   if (ranked.length < Math.min(targetCount, filteredPool.length)) {
     ranked = filteredPool
       .map(rankPlace)
-      .filter((item) => item.distKm <= Math.min(isWalk ? 5.6 : 8.0, maxRadiusKm * 1.25))
+      .filter((item) => item.distKm <= Math.min(isWalk ? 5.6 : 8.0, (item.icon ? iconMaxRadiusKm : maxRadiusKm) * 1.25))
       .sort((a, b) => b.rank - a.rank);
   }
 
   // In WALK mode, exclude island / boat-only sights (e.g. Kız Kulesi / Maiden's Tower, Alcatraz)
-  // AND keep stops inside the primary walkable connected component (<= 1.15 km hops)
-  // so pedestrians NEVER get routed across straits (e.g. Bosphorus) or onto ferries!
+  // AND keep regular stops inside the primary walkable component (<= 1.15 km hops), while allowing
+  // iconic sights reachable across pedestrian bridges (<= 2.2 km hop, e.g. Tromsø Bridge, Stockholm islands)!
   if (isWalk && ranked.length >= 4) {
     const BOAT_ONLY_LANDMARK_PATTERN =
-      /(kız kulesi|maiden'?s tower|alcatraz|statue of liberty|liberty island|ellis island|büyükada|heybeliada|burgazada|kınalıada)/i;
+      /(kız kulesi|maiden'?s tower|alcatraz|statue of liberty|liberty island|ellis island|büyükada|heybeliada|burgazada|kınalıada|suomenlinna)/i;
     const landRanked = ranked.filter(
       (item) => !BOAT_ONLY_LANDMARK_PATTERN.test(item.place.name)
     );
@@ -939,13 +965,14 @@ export function buildDynamicCityTrail(params: {
       const curr = queue.shift()!;
       for (const item of ranked) {
         if (reachable.has(item.place.id)) continue;
+        const hopLimit = item.icon ? 2.2 : 1.15;
         if (
           fastDistKm(
             curr.latitude,
             curr.longitude,
             item.place.latitude,
             item.place.longitude
-          ) <= 1.15
+          ) <= hopLimit
         ) {
           reachable.add(item.place.id);
           queue.push(item.place);
@@ -957,7 +984,9 @@ export function buildDynamicCityTrail(params: {
     }
   }
 
-  // Round-robin balanced selection across all chosen topics so combos stay evenly represented!
+  // Realistic human-paced itinerary selection:
+  // In Mixed ("Karma") mode, enforce strict caps on parks/viewpoints (max 1 on a 1-day trip, max 2 across 2-3 days)
+  // so travelers visit iconic landmarks, museums, standout restaurants & cafés instead of park-hopping!
   const byTopic = new Map<CategoryId, VerifiedPlace[]>();
   for (const t of activeTopics) byTopic.set(t, []);
   for (const item of ranked) {
@@ -966,29 +995,173 @@ export function buildDynamicCityTrail(params: {
 
   const picked: VerifiedPlace[] = [];
   const usedIds = new Set<string>();
-  let progress = true;
-  while (picked.length < targetCount && progress) {
-    progress = false;
-    for (const topic of activeTopics) {
-      if (picked.length >= targetCount) break;
-      const list = byTopic.get(topic);
-      if (!list || list.length === 0) continue;
-      while (list.length > 0) {
-        const cand = list.shift()!;
-        if (usedIds.has(cand.id)) continue;
-        const tooClose = picked.some(
-          (s) => fastDistKm(s.latitude, s.longitude, cand.latitude, cand.longitude) < 0.06
-        );
-        if (tooClose) continue;
-        picked.push(cand);
-        usedIds.add(cand.id);
-        progress = true;
-        break;
+  const pickedCounts: Record<CategoryId, number> = {
+    must_see: 0,
+    museum: 0,
+    eat: 0,
+    drink: 0,
+    viewpoint: 0,
+    shopping: 0,
+  };
+
+  const tryPickFrom = (topic: CategoryId): boolean => {
+    const list = byTopic.get(topic);
+    if (!list || list.length === 0) return false;
+    while (list.length > 0) {
+      const cand = list.shift()!;
+      if (usedIds.has(cand.id)) continue;
+      const tooClose = picked.some(
+        (s) => fastDistKm(s.latitude, s.longitude, cand.latitude, cand.longitude) < 0.06
+      );
+      if (tooClose) continue;
+      picked.push(cand);
+      usedIds.add(cand.id);
+      pickedCounts[topic] += 1;
+      return true;
+    }
+    return false;
+  };
+
+  const isMixedMode = topics.length === 0;
+  if (isMixedMode) {
+    const maxViewpoints = days === 1 ? 1 : 2;
+    const maxShopping = days === 1 ? 1 : 2;
+    const maxEat = days === 1 ? 2 : days === 2 ? 3 : 4;
+    const maxDrink = days === 1 ? 2 : days === 2 ? 3 : 4;
+
+    const mixedCaps: Record<CategoryId, number> = {
+      must_see: Math.ceil(targetCount * 0.42) + 1,
+      museum: Math.ceil(targetCount * 0.28) + 1,
+      eat: maxEat,
+      drink: maxDrink,
+      viewpoint: maxViewpoints,
+      shopping: maxShopping,
+    };
+
+    // Human-natural priority cycle: Iconic Sights -> Museum -> Dining -> Sight -> Café -> Museum -> Viewpoint (capped) -> Market
+    const mixedCycle: CategoryId[] = [
+      "must_see",
+      "museum",
+      "eat",
+      "must_see",
+      "drink",
+      "museum",
+      "viewpoint",
+      "must_see",
+      "eat",
+      "shopping",
+      "drink",
+      "museum",
+      "must_see",
+    ];
+
+    let progress = true;
+    while (picked.length < targetCount && progress) {
+      progress = false;
+      for (const cat of mixedCycle) {
+        if (picked.length >= targetCount) break;
+        if (pickedCounts[cat] >= mixedCaps[cat]) continue;
+        if (tryPickFrom(cat)) progress = true;
+      }
+    }
+
+    // Backfill only from landmarks/museums/dining/cafés first so parks NEVER flood remaining slots!
+    const fallbackOrder: CategoryId[] = [
+      "must_see",
+      "museum",
+      "eat",
+      "drink",
+      "shopping",
+      "viewpoint",
+    ];
+    for (const cat of fallbackOrder) {
+      while (picked.length < targetCount) {
+        if (cat === "viewpoint" && pickedCounts.viewpoint >= maxViewpoints) break;
+        if (!tryPickFrom(cat)) break;
+      }
+    }
+  } else {
+    // Explicit user topic filter(s): balanced round-robin strictly across user's chosen categories
+    let progress = true;
+    while (picked.length < targetCount && progress) {
+      progress = false;
+      for (const topic of activeTopics) {
+        if (picked.length >= targetCount) break;
+        if (tryPickFrom(topic)) progress = true;
       }
     }
   }
 
   if (picked.length < 2) return null;
+
+  // Non-Icon Outlier Detour Guard:
+  // In WALK mode, NEVER let a non-blockbuster stop (score < 54 or regular park/dining/minor sight)
+  // sit > 0.95 km isolated from its nearest neighbor (prevents single 1.8 km detours like an obscure lake),
+  // while preserving true blockbuster icons across bridges (e.g. Arctic Cathedral 1.24 km, Fotografiska 1.5 km)!
+  if (isWalk && picked.length >= 4) {
+    const OUTLIER_MAX_NEAREST_KM = 0.95;
+    for (let pass = 0; pass < 6; pass++) {
+      let worstIdx = -1;
+      let worstNearestKm = OUTLIER_MAX_NEAREST_KM;
+
+      for (let i = 0; i < picked.length; i++) {
+        const p = picked[i];
+        if (isMajorIcon(p)) continue;
+        let nearest = Number.POSITIVE_INFINITY;
+        for (let j = 0; j < picked.length; j++) {
+          if (i === j) continue;
+          const d = fastDistKm(
+            p.latitude,
+            p.longitude,
+            picked[j].latitude,
+            picked[j].longitude
+          );
+          if (d < nearest) nearest = d;
+        }
+        if (nearest > worstNearestKm) {
+          worstNearestKm = nearest;
+          worstIdx = i;
+        }
+      }
+
+      if (worstIdx === -1) break;
+      const dropped = picked[worstIdx];
+      picked.splice(worstIdx, 1);
+
+      // Try replacing the dropped outlier with the best nearby unused candidate (<= 0.95 km to existing core)
+      const replacement = ranked.find((item) => {
+        if (usedIds.has(item.place.id)) return false;
+        if (
+          isMixedMode &&
+          item.place.category === "viewpoint" &&
+          dropped.category !== "viewpoint"
+        ) {
+          return false;
+        }
+        const tooClose = picked.some(
+          (s) =>
+            fastDistKm(s.latitude, s.longitude, item.place.latitude, item.place.longitude) <
+            0.06
+        );
+        if (tooClose) return false;
+        const minToCore = picked.reduce(
+          (best, s) =>
+            Math.min(
+              best,
+              fastDistKm(s.latitude, s.longitude, item.place.latitude, item.place.longitude)
+            ),
+          Number.POSITIVE_INFINITY
+        );
+        return minToCore <= OUTLIER_MAX_NEAREST_KM;
+      });
+
+      if (replacement) {
+        picked.push(replacement.place);
+        usedIds.add(replacement.place.id);
+      }
+      if (picked.length < 3) break;
+    }
+  }
 
   // Optimize stop sequence via ultra-fast Nearest-Neighbor + 2-Opt TSP!
   let ordered = optimizeOrderTsp(picked);
