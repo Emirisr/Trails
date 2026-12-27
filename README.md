@@ -1,7 +1,6 @@
 # Trails
 
 [![Version](https://img.shields.io/badge/Version-0.3.0-111113.svg)](./package.json)
-[![CI](https://github.com/Emirisr/trails/actions/workflows/ci.yml/badge.svg)](https://github.com/Emirisr/trails/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000.svg)](https://nextjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6.svg)](https://www.typescriptlang.org/)
