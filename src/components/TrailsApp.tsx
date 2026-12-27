@@ -193,7 +193,7 @@ export function TrailsApp() {
       const picked = branchChoices[slot.slotIndex];
       return picked !== undefined && picked !== baseIdx;
     });
-  }, [branchAnalysis, branchChoices, rawPlan?.route]);
+  }, [branchAnalysis, branchChoices, rawPlan]);
 
   const composedPlan: TravelPlanResponse | null = useMemo(() => {
     if (!rawPlan) return null;
@@ -565,7 +565,7 @@ export function TrailsApp() {
 
       void fetchPlan(query, locale, nextIndex, corridorStyle);
     },
-    [corridorStyle, fetchPlan, loading, locale, plan, query]
+    [corridorStyle, fetchPlan, isCustomMixed, loading, locale, query, rawPlan]
   );
 
   // Instant (<2ms) client-side TSP computation for ANY 1/2/3-day x pace x topic combo!
